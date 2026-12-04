@@ -506,6 +506,10 @@ jobs:
 
           # 判断运行模式
           MODE="${{ github.event.inputs.mode || 'full' }}"
+          # 定时任务只分析自选美股，不出大盘复盘（A股）
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            MODE="stocks-only"
+          fi
           
           echo "=========================================="
           echo "🚀 A股自选股智能分析系统"
