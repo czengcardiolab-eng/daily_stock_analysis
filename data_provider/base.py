@@ -674,6 +674,7 @@ class DataFetcherManager:
         "LongbridgeFetcher": {"hk", "us"},
         "FutuFetcher": {"hk", "cn", "us"},
         "FinnhubFetcher": {"us"},
+    "AlpacaFetcher": {"us"},
         "AlphaVantageFetcher": {"us"},
     }
     _daily_source_health = CircuitBreaker(failure_threshold=3, cooldown_seconds=300.0)
@@ -1953,6 +1954,12 @@ class DataFetcherManager:
         else:
             logger.debug("[data source init] skip unconfigured AlphaVantageFetcher")
 
+        if AlpacaFetcher.has_configured_credentials(config):
+            from .alpaca_fetcher import AlpacaFetcher
+            optional_fetchers.append(AlpacaFetcher())
+        else:
+            logger.debug("[data source init] skip unconfigured AlpacaFetcher")
+
         # 初始化数据源列表
         self._ensure_concurrency_guards()
         with self._fetchers_lock:
@@ -2071,11 +2078,14 @@ class DataFetcherManager:
         # Failover chain: Finnhub(P2) -> AlphaVantage(P3) -> Yfinance(P4) -> Longbridge(P5)
         # When Longbridge preferred: Longbridge -> Finnhub -> AlphaVantage -> Yfinance
         if is_us:
-            prefer_lb = self._longbridge_preferred(capability="daily_data") and not is_us_index
+            prefer_alpaca = self._alpaca_preferred(capability="daily_data") and not is_us_index
+        prefer_lb = self._longbridge_preferred(capability="daily_data") and not is_us_index
             if is_us_index:
                 # 指数始终 YFinance 首选（Longbridge 不提供指数K线）
                 source_order = ["YfinanceFetcher", "FinnhubFetcher"]
-            elif prefer_lb:
+            elif prefer_alpaca:
+            source_order = ["AlpacaFetcher", "FinnhubFetcher", "AlphaVantageFetcher", "YfinanceFetcher", "LongbridgeFetcher"]
+        elif prefer_lb:
                 source_order = ["LongbridgeFetcher", "FinnhubFetcher", "AlphaVantageFetcher", "YfinanceFetcher"]
             else:
                 source_order = ["FinnhubFetcher", "AlphaVantageFetcher", "YfinanceFetcher", "LongbridgeFetcher"]
@@ -2086,7 +2096,7 @@ class DataFetcherManager:
                 source_order.append("FutuFetcher")
             # 消费各数据源当前优先级(含 *_PRIORITY 环境变量):默认优先级与内置链路一致,
             # 单项调整(如 YFINANCE_PRIORITY=0)即时生效;指数/Longbridge preferred 的锚定首选不被普通优先级覆盖
-            pin_first = bool(is_us_index or prefer_lb)
+            pin_first = bool(is_us_index or prefer_lb or prefer_alpaca)
             source_order = self._order_us_sources_by_priority(source_order, pin_first=pin_first)
             market_label = "美股指数" if is_us_index else "美股"
             log_market_label = "US index" if is_us_index else "US"
@@ -2482,6 +2492,7 @@ class DataFetcherManager:
             "AkshareFetcher": "akshare",
             "FinnhubFetcher": "finnhub",
             "AlphaVantageFetcher": "alphavantage",
+        "AlpacaFetcher": "alpaca",
             "EfinanceFetcher": "efinance",
             "TushareFetcher": "tushare",
         }
@@ -2606,7 +2617,8 @@ class DataFetcherManager:
             return None
 
         if is_us or is_hk:
-            prefer_lb = self._longbridge_preferred() and not is_us_index
+            prefer_alpaca = self._alpaca_preferred() and not is_us_index
+        prefer_lb = self._longbridge_preferred() and not is_us_index
             if is_us:
                 # 美股实时候选链同样由“数值优先级”决定，规则与日 K 一致：
                 #   - Longbridge preferred 时 Longbridge 锚定首位(pin_first)
@@ -2614,11 +2626,16 @@ class DataFetcherManager:
                 #     OpenD 时参与的 Futu)按各源当前 priority 排序
                 # 因此 FUTU_PRIORITY 对日 K 与实时行情同样生效：把它调大后 Futu
                 # 不会抢在 YFinance/Longbridge 之前成为美股实时主源。
-                anchor_src = "LongbridgeFetcher" if prefer_lb else "YfinanceFetcher"
+                if prefer_alpaca:
+            anchor_src = "AlpacaFetcher"
+        elif prefer_lb:
+            anchor_src = "LongbridgeFetcher"
+        else:
+            anchor_src = "YfinanceFetcher"
                 us_candidates = self._us_realtime_source_order(
-                    prefer_lb=prefer_lb, is_us_index=is_us_index
+                    prefer_alpaca=prefer_alpaca, prefer_lb=prefer_lb, is_us_index=is_us_index
                 )
-                secondary_src = "YfinanceFetcher" if prefer_lb else "LongbridgeFetcher"
+                secondary_src = "YfinanceFetcher" if (prefer_lb or prefer_alpaca) else "LongbridgeFetcher"
                 secondary_kw: dict = {}
                 market_label = "US index" if is_us_index else "US"
 
@@ -2999,7 +3016,7 @@ class DataFetcherManager:
             return [pinned] + sorted(rest, key=lambda name: priority_by_name.get(name, 10 ** 9))
         return sorted(source_order, key=lambda name: priority_by_name.get(name, 10 ** 9))
 
-    def _us_realtime_source_order(self, *, prefer_lb: bool, is_us_index: bool) -> List[str]:
+    def _us_realtime_source_order(self, *, prefer_alpaca: bool, prefer_lb: bool, is_us_index: bool) -> List[str]:
         """美股实时行情候选顺序，与日 K 共用同一套数值优先级规则。
 
         - Longbridge preferred（且非指数）时 Longbridge 锚定首位；
@@ -3007,16 +3024,23 @@ class DataFetcherManager:
           时参与的 Futu）按各 fetcher.priority 稳定排序；
         - 美股指数只走 YFinance，不引入其它源。
         """
-        anchor_src = "LongbridgeFetcher" if prefer_lb else "YfinanceFetcher"
+        if prefer_alpaca:
+        anchor_src = "AlpacaFetcher"
+    elif prefer_lb:
+        anchor_src = "LongbridgeFetcher"
+    else:
+        anchor_src = "YfinanceFetcher"
         order = [anchor_src]
         if not is_us_index:
-            order.append("YfinanceFetcher" if prefer_lb else "LongbridgeFetcher")
+            for other in ("YfinanceFetcher", "LongbridgeFetcher", "AlpacaFetcher"):
+            if other != anchor_src:
+                order.append(other)
             if self._futu_realtime_enabled():
                 order.append("FutuFetcher")
         # 与美股日 K 相同：只有 Longbridge preferred 的锚定首位不受普通
         # priority 覆盖；其余情况全部按当前数值优先级排序，FUTU_PRIORITY
         # 因此对实时行情同样生效。
-        return self._order_us_sources_by_priority(order, pin_first=bool(prefer_lb))
+        return self._order_us_sources_by_priority(order, pin_first=bool(prefer_alpaca or prefer_lb))
 
     def _longbridge_preferred(self, capability: str = "realtime_quote") -> bool:
         """Return True when Longbridge keys are configured and available.
@@ -3028,6 +3052,13 @@ class DataFetcherManager:
             "LongbridgeFetcher",
             capability=capability,
         ) is not None
+
+    def _alpaca_preferred(self, capability: str = "daily_data") -> bool:
+    """Return True when Alpaca keys are configured and available."""
+    return self._get_fetcher_by_name(
+        "AlpacaFetcher",
+        capability=capability,
+    ) is not None
 
     @staticmethod
     def _quote_matches_target(quote, target: AnalysisTarget, provider_symbol: Optional[str] = None) -> bool:
