@@ -4221,7 +4221,11 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
         requested_temperature = generation_config.get('temperature', 0.7)
         requested_timeout = generation_config.get("timeout")
 
-        models_to_try = [config.litellm_model] + (config.litellm_fallback_models or [])
+        routed_chain = generation_config.get("model_override_chain") or []
+        if routed_chain:
+            models_to_try = [m for m in routed_chain if m]
+        else:
+            models_to_try = [config.litellm_model] + (config.litellm_fallback_models or [])
         models_to_try = [m for m in models_to_try if m]
 
         use_channel_router = self._has_channel_config(config)
