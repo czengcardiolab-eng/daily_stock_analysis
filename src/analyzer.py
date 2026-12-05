@@ -4899,6 +4899,11 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
             generation_config = {
                 "temperature": config.llm_temperature,
             }
+            # Per-stock LLM routing (LLM_MODEL_ROUTES): SPY/QQQ prompts are too
+            # large for Groq's free TPM limit, route them to SiliconFlow only.
+            routed_chain = (getattr(config, "llm_model_routes", {}) or {}).get(code.upper())
+            if routed_chain:
+                generation_config["model_override_chain"] = list(routed_chain)
 
             logger.info(f"[LLM Call] Calling {model_name}...")
             _emit_progress(68, f"{name}：LLM 已接收请求，等待响应")
