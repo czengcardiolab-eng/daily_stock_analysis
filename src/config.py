@@ -1331,6 +1331,7 @@ class Config:
     # LiteLLM unified model config (provider/model format, e.g. gemini/gemini-4-hydrogen)
     litellm_model: str = ""  # Primary model; must include provider prefix when set explicitly
     litellm_fallback_models: List[str] = field(default_factory=list)  # Cross-model fallback list
+    llm_model_routes: Dict[str, List[str]] = field(default_factory=dict)  # Per-stock model chains from LLM_MODEL_ROUTES, e.g. {"SPY": ["openai/Qwen/Qwen3-8B"]}
 
     # Unified temperature for all LLM calls (LLM_TEMPERATURE); legacy per-provider temps are fallback only
     llm_temperature: float = 0.7
