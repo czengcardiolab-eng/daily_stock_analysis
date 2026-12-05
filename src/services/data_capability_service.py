@@ -393,6 +393,10 @@ class DataCapabilityService:
             return _truthy(getattr(self.config, "finnhub_api_key", None))
         if name == "alphavantage":
             return _truthy(getattr(self.config, "alphavantage_api_key", None))
+        if name == "alpaca":
+            return _truthy(getattr(self.config, "alpaca_api_key_id", None)) and _truthy(
+                getattr(self.config, "alpaca_api_secret_key", None)
+            )
         return False
 
     def _provider_priority(self, definition: _ProviderDefinition, fetcher: Any) -> Optional[int]:
@@ -452,7 +456,7 @@ class DataCapabilityService:
                 "us.realtime",
                 self._us_realtime_priority(fetchers),
                 "DataFetcherManager US realtime route",
-                known_sources={"futu", "longbridge", "yfinance"},
+                known_sources={"futu", "longbridge", "yfinance", "alpaca"},
             ),
             self._priority_view(
                 "daily.generic",
