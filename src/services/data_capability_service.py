@@ -154,6 +154,15 @@ _PROVIDER_DEFINITIONS: Sequence[_ProviderDefinition] = (
         },
     ),
     _ProviderDefinition(
+        name="alpaca",
+        label="Alpaca",
+        fetcher_name="AlpacaFetcher",
+        dataset_markets={
+            "quote.realtime": ("us",),
+            "kline.daily": ("us",),
+        },
+    ),
+    _ProviderDefinition(
         name="alphavantage",
         label="Alpha Vantage",
         fetcher_name="AlphaVantageFetcher",
@@ -189,6 +198,7 @@ _REALTIME_SOURCE_PROVIDER = {
     "yfinance": "yfinance",
     "finnhub": "finnhub",
     "alphavantage": "alphavantage",
+    "alpaca": "alpaca",
 }
 
 _AKSHARE_REALTIME_CIRCUIT_KEYS = {
@@ -533,7 +543,7 @@ class DataCapabilityService:
             provider
             for fetcher in fetchers
             if (provider := _FETCHER_TO_PROVIDER.get(str(getattr(fetcher, "name", ""))))
-            in {"futu", "longbridge", "yfinance"}
+            in {"futu", "longbridge", "yfinance", "alpaca"}
             and self._fetcher_available_for_capability(fetcher, capability="realtime_quote")
         }
         if not available:
@@ -543,7 +553,12 @@ class DataCapabilityService:
         # used as the preferred source; otherwise every member (Futu included,
         # only when OpenD is configured) follows its current priority, so a
         # raised FUTU_PRIORITY is reflected in the capability view too.
-        if "longbridge" in available:
+        if "alpaca" in available:
+        candidates = ["alpaca"] + [
+            provider for provider in ("futu", "longbridge", "yfinance") if provider in available
+        ]
+        return self._order_us_providers_by_priority(candidates, priorities, pin_first=True)
+    if "longbridge" in available:
             candidates = ["longbridge"] + [
                 provider for provider in ("futu", "yfinance") if provider in available
             ]
@@ -898,13 +913,20 @@ class DataCapabilityService:
             provider
             for fetcher in fetchers
             if (provider := _FETCHER_TO_PROVIDER.get(str(getattr(fetcher, "name", ""))))
-            in {"futu", "longbridge", "finnhub", "alphavantage", "yfinance"}
+            in {"futu", "longbridge", "finnhub", "alphavantage", "yfinance", "alpaca"}
             and self._fetcher_available_for_capability(fetcher, capability="daily_data")
         }
         if not available:
             return []
         priorities = self._us_provider_priorities(fetchers)
-        if "longbridge" in available:
+        if "alpaca" in available:
+        candidates = ["alpaca"] + [
+            provider
+            for provider in ("futu", "longbridge", "finnhub", "alphavantage", "yfinance")
+            if provider in available
+        ]
+        return self._order_us_providers_by_priority(candidates, priorities, pin_first=True)
+    if "longbridge" in available:
             # Longbridge keeps the pinned primary slot it owns in the runtime
             # chain; the rest (Futu included) follows each fetcher's priority.
             candidates = ["longbridge"] + [
