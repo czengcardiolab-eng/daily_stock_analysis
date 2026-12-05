@@ -1982,7 +1982,20 @@ class Config:
             litellm_fallback_models = [m.strip() for m in _fallback_str.split(',') if m.strip()]
         else:
             litellm_fallback_models = []
+            # LLM_MODEL_ROUTES: per-stock model chains, e.g.
+        #   SPY=openai/Qwen/Qwen3-8B;QQQ=openai/Qwen/Qwen3-8B
+        # Models within one stock's chain are separated by '|'.
+        llm_model_routes: Dict[str, List[str]] = {}
+        for _route in os.getenv('LLM_MODEL_ROUTES', '').split(';'):
+            if '=' not in _route:
+                continue
+            _code, _models = _route.split('=', 1)
+            _code = _code.strip().upper()
+            _chain = [m.strip() for m in _models.split('|') if m.strip()]
+            if _code and _chain:
+                llm_model_routes[_code] = _chain
 
+        
         # === LLM Channels + YAML config ===
         litellm_config_path = os.getenv('LITELLM_CONFIG', '').strip() or None
         llm_models_source = "legacy_env"
