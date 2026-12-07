@@ -27,7 +27,7 @@ Endpoints verified 2026-12-05 against Alpaca's own docs / API reference
   -> {"news": [{"id","headline","summary","author","created_at","url",
                 "symbols","source"}], "next_page_token": ...}  (max limit 50)
 
-Auth: request headers APCA_API_KEY_ID / APCA_API_SECRET_KEY.
+Auth: request headers APCA-API-KEY-ID / APCA-API-SECRET-KEY.
 Paper-account keys work for the Market Data API on the same host.
 
 Free Basic behaviour baked into this draft:
@@ -115,8 +115,8 @@ class AlpacaFetcher(BaseFetcher):
     @property
     def _headers(self) -> Dict[str, str]:
         return {
-            "APCA_API_KEY_ID": self._api_key_id or "",
-            "APCA_API_SECRET_KEY": self._api_secret_key or "",
+            "APCA-API-KEY-ID": self._api_key_id or "",
+            "APCA-API-SECRET-KEY": self._api_secret_key or "",
         }
 
     def _get(self, path: str, params: Dict[str, Any], timeout: int = 15) -> Dict[str, Any]:
