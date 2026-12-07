@@ -34,7 +34,7 @@ from tenacity import (
     before_sleep_log,
 )
 
-from data_provider.us_index_mapping import is_us_index_code
+from data_provider.us_index_mapping import is_us_index_code, is_us_stock_code
 from src.config import (
     NEWS_STRATEGY_WINDOWS,
     normalize_news_strategy_profile,
@@ -574,6 +574,128 @@ class TavilySearchProvider(BaseSearchProvider):
             return domain or '未知来源'
         except Exception:
             return '未知来源'
+
+
+class AlpacaNewsSearchProvider(BaseSearchProvider):
+    """
+    Alpaca 新闻（美股/ETF 专属）
+
+    直接调用 Alpaca Market Data 新闻接口，按股票代码取最近新闻：
+    - 免费档可用，与行情共用同一对 API Key，无搜索额度消耗
+    - 每只股票 1 次调用（limit<=50），远低于 200 次/分钟限速
+    - 认证头必须用连字符 APCA-API-KEY-ID / APCA-API-SECRET-KEY
+      （下划线版会被 Alpaca 视为缺失，返回 401；2026-12-07 教训）
+
+    仅处理能从查询中提取出美股代码的请求；无代码时直接返回失败，
+    不发请求，让调用方落回通用搜索链。
+
+    文档：https://docs.alpaca.markets/reference/news-3
+    """
+
+    _NEWS_URL = "https://data.alpaca.markets/v1beta1/news"
+    _SYMBOL_RE = re.compile(r"\b[A-Z]{1,5}(?:\.[A-Z])?\b")
+
+    def __init__(self, api_key_id: str, api_secret_key: str):
+        super().__init__([api_key_id], "AlpacaNews")
+        self._api_secret_key = api_secret_key
+
+    @property
+    def is_available(self) -> bool:
+        """Key ID 与 Secret 必须同时具备。"""
+        return bool(self._api_keys and self._api_secret_key)
+
+    @classmethod
+    def _extract_symbol(cls, query: str) -> Optional[str]:
+        """从查询文本中提取美股代码（取最长候选，避开 S&P 里的 S、SK 里的 SK 等）。"""
+        candidates = []
+        for match in cls._SYMBOL_RE.finditer(query or ""):
+            token = match.group(0)
+            if len(token) >= 2 and is_us_stock_code(token):
+                candidates.append((len(token), match.start(), token))
+        if not candidates:
+            return None
+        candidates.sort(key=lambda item: (-item[0], item[1]))
+        return candidates[0][2]
+
+    def _do_search(
+        self,
+        query: str,
+        api_key: str,
+        max_results: int,
+        days: int = 7,
+        **kwargs: Any,
+    ) -> SearchResponse:
+        """按代码取 Alpaca 新闻并映射为搜索结果。"""
+        symbol = self._extract_symbol(query)
+        if not symbol:
+            return SearchResponse(
+                query=query,
+                results=[],
+                provider=self.name,
+                success=False,
+                error_message="查询中无美股代码，跳过 Alpaca 新闻",
+            )
+        end = datetime.now(timezone.utc).date()
+        start = end - timedelta(days=max(1, days))
+        try:
+            resp = requests.get(
+                self._NEWS_URL,
+                headers={
+                    "APCA-API-KEY-ID": api_key,
+                    "APCA-API-SECRET-KEY": self._api_secret_key,
+                },
+                params={
+                    "symbols": symbol,
+                    "start": start.isoformat(),
+                    "end": end.isoformat(),
+                    "limit": max(1, min(int(max_results), 50)),
+                    "sort": "desc",
+                },
+                timeout=15,
+            )
+            resp.raise_for_status()
+            articles = (resp.json() or {}).get("news") or []
+        except requests.HTTPError as exc:
+            status = exc.response.status_code if exc.response is not None else "?"
+            return SearchResponse(
+                query=query,
+                results=[],
+                provider=self.name,
+                success=False,
+                error_message=f"Alpaca 新闻请求失败 HTTP {status}: {exc}",
+            )
+        except Exception as exc:  # noqa: BLE001 - 统一转成失败响应以便链路继续
+            return SearchResponse(
+                query=query,
+                results=[],
+                provider=self.name,
+                success=False,
+                error_message=f"Alpaca 新闻请求异常: {exc}",
+            )
+
+        results = []
+        for item in articles:
+            snippet = item.get("summary") or item.get("content") or ""
+            results.append(
+                SearchResult(
+                    title=item.get("headline", ""),
+                    snippet=snippet[:500],
+                    url=item.get("url", ""),
+                    source=item.get("source") or "Alpaca",
+                    published_date=item.get("created_at"),
+                )
+            )
+        logger.info(
+            "[AlpacaNews] Search completed, symbol='%s', %s results",
+            symbol,
+            len(results),
+        )
+        return SearchResponse(
+            query=query,
+            results=results,
+            provider=self.name,
+            success=True,
+        )
 
 
 class SerpAPISearchProvider(BaseSearchProvider):
@@ -2433,6 +2555,8 @@ class SearchService:
         brave_keys: Optional[List[str]] = None,
         serpapi_keys: Optional[List[str]] = None,
         minimax_keys: Optional[List[str]] = None,
+        alpaca_api_key_id: Optional[str] = None,
+        alpaca_api_secret_key: Optional[str] = None,
         searxng_base_urls: Optional[List[str]] = None,
         searxng_public_instances_enabled: bool = False,
         searxng_timeout_seconds: Optional[int] = None,
@@ -2449,6 +2573,8 @@ class SearchService:
             brave_keys: Brave Search API Key 列表
             serpapi_keys: SerpAPI Key 列表
             minimax_keys: MiniMax API Key 列表
+            alpaca_api_key_id: Alpaca API Key ID（与 Secret 配对，用于 Alpaca 新闻）
+            alpaca_api_secret_key: Alpaca Secret Key（与 Key ID 配对，用于 Alpaca 新闻）
             searxng_base_urls: SearXNG 实例地址列表（自建无配额兜底）
             searxng_public_instances_enabled: 未配置自建实例时，是否自动使用公共 SearXNG 实例
             news_max_age_days: 新闻最大时效（天）
@@ -2461,6 +2587,8 @@ class SearchService:
             "brave_keys": list(brave_keys or []),
             "serpapi_keys": list(serpapi_keys or []),
             "minimax_keys": list(minimax_keys or []),
+            "alpaca_api_key_id": alpaca_api_key_id,
+            "alpaca_api_secret_key": alpaca_api_secret_key,
             "searxng_base_urls": list(searxng_base_urls or []),
             "searxng_public_instances_enabled": bool(searxng_public_instances_enabled),
             "searxng_timeout_seconds": searxng_timeout_seconds,
@@ -2528,6 +2656,17 @@ class SearchService:
                 logger.info("Configured SearXNG search with %s self-hosted instance(s)", len(searxng_base_urls))
             else:
                 logger.info("Enabled SearXNG public instance auto-discovery mode")
+
+        # Alpaca 新闻（美股/ETF 专属）。注意：不追加到 self._providers ——
+        # search_comprehensive_intel 按轮询取引擎，若 Alpaca 在列，非新闻维度
+        # 会被新闻内容占用；且 test_anspire_search.py 断言了 _providers 的固定顺序。
+        self._alpaca_news_provider: Optional[AlpacaNewsSearchProvider] = None
+        if alpaca_api_key_id and alpaca_api_secret_key:
+            self._alpaca_news_provider = AlpacaNewsSearchProvider(
+                alpaca_api_key_id,
+                alpaca_api_secret_key,
+            )
+            logger.info("Configured Alpaca News search (US stocks/ETFs only)")
 
         if not self._providers:
             logger.warning("No search capability configured; news search will be unavailable")
@@ -4353,10 +4492,16 @@ class SearchService:
 
         try:
             # 依次尝试各个搜索引擎（若过滤后为空，继续尝试下一引擎）
+            # Alpaca 新闻优先（仅美股/ETF）：免费、无搜索额度，按代码取新闻；
+            # 失败或无结果时落回通用搜索链。
+            providers_to_try: List[BaseSearchProvider] = list(self._providers)
+            _alpaca_news = getattr(self, "_alpaca_news_provider", None)
+            if is_foreign and _alpaca_news is not None:
+                providers_to_try.insert(0, _alpaca_news)
             had_provider_success = False
             best_ranked_response: Optional[SearchResponse] = None
             best_ranked_stats: Optional[Dict[str, int]] = None
-            for provider in self._providers:
+            for provider in providers_to_try:
                 raise_if_stock_cancelled()
                 if not provider.is_available:
                     continue
@@ -4781,40 +4926,58 @@ class SearchService:
                 break
             raise_if_stock_cancelled()
             
-            # 选择搜索引擎（轮流使用）
-            available_providers = [p for p in self._providers if p.is_available]
-            if not available_providers:
-                break
-            
-            provider = available_providers[provider_index % len(available_providers)]
-            provider_index += 1
-            
             request_days = (
                 self.ANALYTICAL_INTEL_LOOKBACK_DAYS
                 if dim['name'] in self.ANALYTICAL_INTEL_DIMENSIONS
                 else search_days
             )
 
-            logger.info(
-                "[IntelSearch] %s: using %s, request window: last %s day(s)",
-                dim['desc'],
-                provider.name,
-                request_days,
-            )
-
-            if isinstance(provider, TavilySearchProvider) and dim.get('tavily_topic'):
+            # 新闻维度：美股优先走 Alpaca 新闻（免费、按代码取），不消耗 Tavily 额度。
+            # risk_check 的查询里没有代码，补上代码以便提取 symbol。
+            _alpaca_news = getattr(self, "_alpaca_news_provider", None)
+            if dim.get('tavily_topic') == 'news' and is_foreign and _alpaca_news is not None:
+                provider = _alpaca_news
+                alpaca_query = dim['query'] if stock_code in dim['query'] else f"{dim['query']} {stock_code}"
+                logger.info(
+                    "[IntelSearch] %s: using %s, request window: last %s day(s)",
+                    dim['desc'],
+                    provider.name,
+                    request_days,
+                )
                 response = provider.search(
-                    dim['query'],
+                    alpaca_query,
                     max_results=provider_max_results,
                     days=request_days,
-                    topic=dim['tavily_topic'],
                 )
             else:
-                response = provider.search(
-                    dim['query'],
-                    max_results=provider_max_results,
-                    days=request_days,
+                # 选择搜索引擎（轮流使用）
+                available_providers = [p for p in self._providers if p.is_available]
+                if not available_providers:
+                    break
+
+                provider = available_providers[provider_index % len(available_providers)]
+                provider_index += 1
+
+                logger.info(
+                    "[IntelSearch] %s: using %s, request window: last %s day(s)",
+                    dim['desc'],
+                    provider.name,
+                    request_days,
                 )
+
+                if isinstance(provider, TavilySearchProvider) and dim.get('tavily_topic'):
+                    response = provider.search(
+                        dim['query'],
+                        max_results=provider_max_results,
+                        days=request_days,
+                        topic=dim['tavily_topic'],
+                    )
+                else:
+                    response = provider.search(
+                        dim['query'],
+                        max_results=provider_max_results,
+                        days=request_days,
+                    )
             raise_if_stock_cancelled()
             if dim['strict_freshness']:
                 filtered_response = self._filter_news_response(
@@ -5182,6 +5345,8 @@ def get_search_service() -> SearchService:
                     brave_keys=config.brave_api_keys,
                     serpapi_keys=config.serpapi_keys,
                     minimax_keys=config.minimax_api_keys,
+                    alpaca_api_key_id=getattr(config, "alpaca_api_key_id", None),
+                    alpaca_api_secret_key=getattr(config, "alpaca_api_secret_key", None),
                     searxng_base_urls=config.searxng_base_urls,
                     searxng_public_instances_enabled=config.searxng_public_instances_enabled,
                     searxng_timeout_seconds=getattr(config, "searxng_timeout_seconds", None),
