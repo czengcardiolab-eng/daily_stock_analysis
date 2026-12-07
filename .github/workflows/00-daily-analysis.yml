@@ -349,6 +349,8 @@ jobs:
           # Alpaca Market Data（美股主数据源；纸账户 key 即可，不设则走 Finnhub/YFinance）
           APCA_API_KEY_ID: ${{ secrets.APCA_API_KEY_ID }}
           APCA_API_SECRET_KEY: ${{ secrets.APCA_API_SECRET_KEY }}
+          # Finnhub（美股备用数据源 + 内幕交易/情绪；免费 key，不设则跳过）
+          FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
           # FXMacroData（Agent 宏观数据工具的可选授权；不设则仅使用公开 USD 数据）
           FXMACRODATA_API_KEY: ${{ secrets.FXMACRODATA_API_KEY }}
           
@@ -480,8 +482,9 @@ jobs:
           LOG_LEVEL: INFO
           MAX_WORKERS: ${{ vars.MAX_WORKERS || secrets.MAX_WORKERS || '1' }}
           PER_STOCK_TIMEOUT_SECONDS: ${{ vars.PER_STOCK_TIMEOUT_SECONDS || secrets.PER_STOCK_TIMEOUT_SECONDS }}
-          # 筹码分布：默认 false（云端接口不稳定）；需启用时在 Settings → Variables 添加 ENABLE_CHIP_DISTRIBUTION=true
-          ENABLE_CHIP_DISTRIBUTION: ${{ vars.ENABLE_CHIP_DISTRIBUTION || secrets.ENABLE_CHIP_DISTRIBUTION || 'false' }}
+          # 筹码分布：美股用 Volume Profile（复用已有日线，无新增不稳定接口），
+          # A 股仍走 CYQ 接口；如需关闭，在 Settings → Variables 添加 ENABLE_CHIP_DISTRIBUTION=false
+          ENABLE_CHIP_DISTRIBUTION: ${{ vars.ENABLE_CHIP_DISTRIBUTION || secrets.ENABLE_CHIP_DISTRIBUTION || 'true' }}
           # 实时行情数据源优先级（未设置时由运行时按已配置的 Key 自动选择）
           # 可选值: tickplus, tencent, akshare_sina, efinance, akshare_em, tickflow, tushare
           # 推荐 TickPlus；未显式配置顺序时，TICKPLUS_API_KEY 自动启用 tickplus 优先。
