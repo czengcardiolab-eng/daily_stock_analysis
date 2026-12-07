@@ -484,6 +484,8 @@ class StockAnalysisPipeline:
                 brave_keys=self.config.brave_api_keys,
                 serpapi_keys=self.config.serpapi_keys,
                 minimax_keys=self.config.minimax_api_keys,
+                alpaca_api_key_id=getattr(self.config, "alpaca_api_key_id", None),
+                alpaca_api_secret_key=getattr(self.config, "alpaca_api_secret_key", None),
                 searxng_base_urls=self.config.searxng_base_urls,
                 searxng_public_instances_enabled=self.config.searxng_public_instances_enabled,
                 searxng_timeout_seconds=getattr(self.config, "searxng_timeout_seconds", None),
