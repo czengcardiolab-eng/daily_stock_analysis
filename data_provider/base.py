@@ -2079,13 +2079,13 @@ class DataFetcherManager:
         # When Longbridge preferred: Longbridge -> Finnhub -> AlphaVantage -> Yfinance
         if is_us:
             prefer_alpaca = self._alpaca_preferred(capability="daily_data") and not is_us_index
-        prefer_lb = self._longbridge_preferred(capability="daily_data") and not is_us_index
+            prefer_lb = self._longbridge_preferred(capability="daily_data") and not is_us_index
             if is_us_index:
                 # 指数始终 YFinance 首选（Longbridge 不提供指数K线）
                 source_order = ["YfinanceFetcher", "FinnhubFetcher"]
             elif prefer_alpaca:
-            source_order = ["AlpacaFetcher", "FinnhubFetcher", "AlphaVantageFetcher", "YfinanceFetcher", "LongbridgeFetcher"]
-        elif prefer_lb:
+                source_order = ["AlpacaFetcher", "FinnhubFetcher", "AlphaVantageFetcher", "YfinanceFetcher", "LongbridgeFetcher"]
+            elif prefer_lb:
                 source_order = ["LongbridgeFetcher", "FinnhubFetcher", "AlphaVantageFetcher", "YfinanceFetcher"]
             else:
                 source_order = ["FinnhubFetcher", "AlphaVantageFetcher", "YfinanceFetcher", "LongbridgeFetcher"]
@@ -2618,7 +2618,7 @@ class DataFetcherManager:
 
         if is_us or is_hk:
             prefer_alpaca = self._alpaca_preferred() and not is_us_index
-        prefer_lb = self._longbridge_preferred() and not is_us_index
+            prefer_lb = self._longbridge_preferred() and not is_us_index
             if is_us:
                 # 美股实时候选链同样由“数值优先级”决定，规则与日 K 一致：
                 #   - Longbridge preferred 时 Longbridge 锚定首位(pin_first)
@@ -2627,11 +2627,11 @@ class DataFetcherManager:
                 # 因此 FUTU_PRIORITY 对日 K 与实时行情同样生效：把它调大后 Futu
                 # 不会抢在 YFinance/Longbridge 之前成为美股实时主源。
                 if prefer_alpaca:
-            anchor_src = "AlpacaFetcher"
-        elif prefer_lb:
-            anchor_src = "LongbridgeFetcher"
-        else:
-            anchor_src = "YfinanceFetcher"
+                    anchor_src = "AlpacaFetcher"
+                elif prefer_lb:
+                    anchor_src = "LongbridgeFetcher"
+                else:
+                    anchor_src = "YfinanceFetcher"
                 us_candidates = self._us_realtime_source_order(
                     prefer_alpaca=prefer_alpaca, prefer_lb=prefer_lb, is_us_index=is_us_index
                 )
@@ -3025,16 +3025,16 @@ class DataFetcherManager:
         - 美股指数只走 YFinance，不引入其它源。
         """
         if prefer_alpaca:
-        anchor_src = "AlpacaFetcher"
-    elif prefer_lb:
-        anchor_src = "LongbridgeFetcher"
-    else:
-        anchor_src = "YfinanceFetcher"
+            anchor_src = "AlpacaFetcher"
+        elif prefer_lb:
+            anchor_src = "LongbridgeFetcher"
+        else:
+            anchor_src = "YfinanceFetcher"
         order = [anchor_src]
         if not is_us_index:
             for other in ("YfinanceFetcher", "LongbridgeFetcher", "AlpacaFetcher"):
-            if other != anchor_src:
-                order.append(other)
+                if other != anchor_src:
+                    order.append(other)
             if self._futu_realtime_enabled():
                 order.append("FutuFetcher")
         # 与美股日 K 相同：只有 Longbridge preferred 的锚定首位不受普通
@@ -3054,11 +3054,11 @@ class DataFetcherManager:
         ) is not None
 
     def _alpaca_preferred(self, capability: str = "daily_data") -> bool:
-    """Return True when Alpaca keys are configured and available."""
-    return self._get_fetcher_by_name(
-        "AlpacaFetcher",
-        capability=capability,
-    ) is not None
+        """Return True when Alpaca keys are configured and available."""
+        return self._get_fetcher_by_name(
+            "AlpacaFetcher",
+            capability=capability,
+        ) is not None
 
     @staticmethod
     def _quote_matches_target(quote, target: AnalysisTarget, provider_symbol: Optional[str] = None) -> bool:
