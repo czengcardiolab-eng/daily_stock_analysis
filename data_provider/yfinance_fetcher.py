@@ -33,8 +33,9 @@ from tenacity import (
 )
 
 from .base import BaseFetcher, DataFetchError, STANDARD_COLUMNS, _is_hk_market, is_bse_code
-from .realtime_types import UnifiedRealtimeQuote, RealtimeSource
+from .realtime_types import ChipDistribution, UnifiedRealtimeQuote, RealtimeSource
 from .us_index_mapping import get_us_index_yf_symbol, get_us_stock_yf_symbol, is_us_stock_code
+from .volume_profile import VOLUME_PROFILE_DAYS, compute_volume_profile_chip
 from .yfinance_fundamental_adapter import _safe_float
 from src.services.market_symbol_utils import get_suffix_market, is_suffix_market_symbol
 
@@ -1137,6 +1138,29 @@ class YfinanceFetcher(BaseFetcher):
             logger.debug(f"[Yfinance] Failed to fetch stock name for {stock_code}: {e}")
 
         return None
+
+    def get_chip_distribution(self, stock_code: str) -> Optional[ChipDistribution]:
+        """美股筹码分布（Volume Profile 近似）。
+
+        美股没有 A 股 CYQ 那样的官方筹码数据：用最近 120 个交易日的日线
+        成交量按价格区间汇总，近似筹码集中价位（见 volume_profile.py）。
+        仅对美股代码生效；A 股 / 港股仍由 akshare / tushare / 妙想的
+        CYQ 实现提供，避免本近似值遮挡真实筹码数据。
+        """
+        if not self._is_us_stock(stock_code):
+            return None
+        try:
+            bars = self.get_daily_data(stock_code, days=VOLUME_PROFILE_DAYS)
+        except Exception as e:
+            logger.debug(f"[Yfinance] Volume profile bars failed for {stock_code}: {e}")
+            return None
+        if bars is None or bars.empty:
+            return None
+        try:
+            return compute_volume_profile_chip(stock_code, bars)
+        except Exception as e:
+            logger.debug(f"[Yfinance] Volume profile failed for {stock_code}: {e}")
+            return None
 
 
 if __name__ == "__main__":

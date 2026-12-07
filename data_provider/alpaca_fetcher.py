@@ -53,8 +53,9 @@ import pandas as pd
 import requests
 
 from .base import BaseFetcher, DataFetchError, STANDARD_COLUMNS
-from .realtime_types import UnifiedRealtimeQuote, RealtimeSource, safe_float
+from .realtime_types import ChipDistribution, UnifiedRealtimeQuote, RealtimeSource, safe_float
 from .us_index_mapping import is_us_stock_code
+from .volume_profile import VOLUME_PROFILE_DAYS, compute_volume_profile_chip
 
 logger = logging.getLogger(__name__)
 
@@ -407,3 +408,26 @@ class AlpacaFetcher(BaseFetcher):
                 "symbols": item.get("symbols") or [symbol],
             })
         return out
+
+    def get_chip_distribution(self, stock_code: str) -> Optional[ChipDistribution]:
+        """美股筹码分布（Volume Profile 近似）。
+
+        美股没有 A 股 CYQ 那样的官方筹码数据：用最近 120 个交易日的日线
+        成交量按价格区间汇总，近似筹码集中价位（见 volume_profile.py）。
+        仅对美股代码生效；A 股 / 港股仍由 akshare / tushare / 妙想的
+        CYQ 实现提供，避免本近似值遮挡真实筹码数据。
+        """
+        if not self._is_us_stock(stock_code):
+            return None
+        try:
+            bars = self.get_daily_data(stock_code, days=VOLUME_PROFILE_DAYS)
+        except Exception as e:
+            logger.debug(f"[Alpaca] Volume profile bars failed for {stock_code}: {e}")
+            return None
+        if bars is None or bars.empty:
+            return None
+        try:
+            return compute_volume_profile_chip(stock_code, bars)
+        except Exception as e:
+            logger.debug(f"[Alpaca] Volume profile failed for {stock_code}: {e}")
+            return None
