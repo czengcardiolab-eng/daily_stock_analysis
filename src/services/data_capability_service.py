@@ -558,11 +558,11 @@ class DataCapabilityService:
         # only when OpenD is configured) follows its current priority, so a
         # raised FUTU_PRIORITY is reflected in the capability view too.
         if "alpaca" in available:
-        candidates = ["alpaca"] + [
-            provider for provider in ("futu", "longbridge", "yfinance") if provider in available
-        ]
-        return self._order_us_providers_by_priority(candidates, priorities, pin_first=True)
-    if "longbridge" in available:
+            candidates = ["alpaca"] + [
+                provider for provider in ("futu", "longbridge", "yfinance") if provider in available
+            ]
+            return self._order_us_providers_by_priority(candidates, priorities, pin_first=True)
+        if "longbridge" in available:
             candidates = ["longbridge"] + [
                 provider for provider in ("futu", "yfinance") if provider in available
             ]
@@ -924,13 +924,13 @@ class DataCapabilityService:
             return []
         priorities = self._us_provider_priorities(fetchers)
         if "alpaca" in available:
-        candidates = ["alpaca"] + [
-            provider
-            for provider in ("futu", "longbridge", "finnhub", "alphavantage", "yfinance")
-            if provider in available
-        ]
-        return self._order_us_providers_by_priority(candidates, priorities, pin_first=True)
-    if "longbridge" in available:
+            candidates = ["alpaca"] + [
+                provider
+                for provider in ("futu", "longbridge", "finnhub", "alphavantage", "yfinance")
+                if provider in available
+            ]
+            return self._order_us_providers_by_priority(candidates, priorities, pin_first=True)
+        if "longbridge" in available:
             # Longbridge keeps the pinned primary slot it owns in the runtime
             # chain; the rest (Futu included) follows each fetcher's priority.
             candidates = ["longbridge"] + [
