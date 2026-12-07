@@ -1954,8 +1954,8 @@ class DataFetcherManager:
         else:
             logger.debug("[data source init] skip unconfigured AlphaVantageFetcher")
 
+        from .alpaca_fetcher import AlpacaFetcher
         if AlpacaFetcher.has_configured_credentials(config):
-            from .alpaca_fetcher import AlpacaFetcher
             optional_fetchers.append(AlpacaFetcher())
         else:
             logger.debug("[data source init] skip unconfigured AlpacaFetcher")
