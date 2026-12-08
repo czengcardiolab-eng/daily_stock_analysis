@@ -2074,6 +2074,31 @@ class TestBuildUserMessage(unittest.TestCase):
         self.assertIn("股票代码: 600519", msg)
         self.assertIn("报告类型: daily", msg)
 
+    def test_message_with_insider_summary(self):
+        msg = self.executor._build_user_message(
+            "Analyze",
+            context={
+                "stock_code": "MSFT",
+                "report_language": "zh",
+                "insider_summary": {
+                    "symbol": "MSFT",
+                    "window_days": 90,
+                    "net_amount_usd": -7000.0,
+                    "buy_txn_count": 1,
+                    "sell_txn_count": 1,
+                },
+            },
+        )
+        self.assertIn("内幕交易汇总", msg)
+        self.assertIn("-7000", msg)
+
+    def test_message_without_insider_summary_has_no_insider_section(self):
+        msg = self.executor._build_user_message(
+            "Analyze",
+            context={"stock_code": "MSFT", "report_language": "zh"},
+        )
+        self.assertNotIn("内幕交易汇总", msg)
+
     def test_message_renders_readable_market_phase_context_without_raw_keys(self):
         summary = _build_analysis_context_pack_summary(
             realtime_quote={

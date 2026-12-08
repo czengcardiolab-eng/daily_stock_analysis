@@ -5478,7 +5478,57 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
 > {chip_unavailable_text}
 > {chip_instruction}
 """
-        
+
+        # 添加内幕交易数据（近 90 天，仅公开市场 P/S；缺失时输出 do-not-fabricate 指令）
+        if 'insider' in context and english:
+            ins = context['insider']
+            mspr = ins.get('latest_mspr') or {}
+            mspr_text = (
+                f"{mspr.get('mspr')} ({mspr.get('year', '?')}-{mspr.get('month', '?')})"
+                if mspr.get('mspr') is not None
+                else 'N/A'
+            )
+            prompt += f"""
+### Insider Transactions (last {ins.get('window_days', 90)} days, open-market P/S only)
+| Indicator | Value | Note |
+|------|------|----------|
+| **Net Amount** | **{ins.get('net_amount_usd') or 0:,.0f} USD** | Positive = net buying |
+| Buy / Sell Transactions | {ins.get('buy_txn_count') or 0} / {ins.get('sell_txn_count') or 0} | Clusters in one direction carry signal |
+| Buy Shares / Amount | {(ins.get('buy_shares') or 0):,} / {(ins.get('buy_amount_usd') or 0):,.0f} USD | |
+| Sell Shares / Amount | {(ins.get('sell_shares') or 0):,} / {abs(ins.get('sell_amount_usd') or 0):,.0f} USD | |
+| Latest Monthly MSPR | {mspr_text} | -100 to 100, positive leans buying |
+"""
+        elif 'insider' in context:
+            ins = context['insider']
+            mspr = ins.get('latest_mspr') or {}
+            mspr_text = (
+                f"{mspr.get('mspr')}（{mspr.get('year', '?')}-{mspr.get('month', '?')}）"
+                if mspr.get('mspr') is not None
+                else 'N/A'
+            )
+            prompt += f"""
+### 内幕交易数据（近 {ins.get('window_days', 90)} 天，仅统计公开市场买卖）
+| 指标 | 数值 | 解读 |
+|------|------|------|
+| **净买入金额** | **{ins.get('net_amount_usd') or 0:,.0f} 美元** | 正=净买入 |
+| 买入/卖出笔数 | {ins.get('buy_txn_count') or 0} / {ins.get('sell_txn_count') or 0} | 方向一致的密集交易更具信号性 |
+| 买入股数/金额 | {(ins.get('buy_shares') or 0):,} 股 / {(ins.get('buy_amount_usd') or 0):,.0f} 美元 | |
+| 卖出股数/金额 | {(ins.get('sell_shares') or 0):,} 股 / {abs(ins.get('sell_amount_usd') or 0):,.0f} 美元 | |
+| 最新月度 MSPR | {mspr_text} | -100 至 100，正值偏买 |
+"""
+        else:
+            if english:
+                prompt += (
+                    "\n### Insider Transactions\nInsider transaction data unavailable. "
+                    "Do not fabricate insider buying/selling counts, shares, net amounts, or MSPR; "
+                    "omit this section entirely.\n"
+                )
+            else:
+                prompt += (
+                    "\n### 内幕交易数据\n内幕交易数据不可用。禁止编造内幕买卖笔数、股数、金额或 MSPR，"
+                    "直接省略本节，不要输出占位说明。\n"
+                )
+
         # 添加趋势分析结果（仅隐式内建 bull_trend 默认回退保留旧口径）
         if 'trend_analysis' in context:
             trend = _sanitize_trend_analysis_for_prompt(

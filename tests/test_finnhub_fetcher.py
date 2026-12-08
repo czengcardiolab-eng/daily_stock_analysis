@@ -4,6 +4,7 @@ FinnhubFetcher offline unit tests.
 """
 
 import os
+import requests
 import sys
 import time
 import unittest
@@ -284,6 +285,80 @@ class TestUSDailyRoutingFallback(unittest.TestCase):
         yfinance_idx = names.index('YfinanceFetcher')
         self.assertLess(finnhub_idx, yfinance_idx,
                         "FinnhubFetcher should have higher priority (lower index) than YfinanceFetcher")
+
+
+class TestFinnhubInsiderSummary(unittest.TestCase):
+    """Test get_insider_summary aggregation (open-market P/S only, fail-open)."""
+
+    INSIDER_ROWS = [
+        {"name": "A", "change": 100, "transactionCode": "P", "transactionPrice": 50.0},
+        {"name": "B", "change": -200, "transactionCode": "S", "transactionPrice": 60.0},
+        {"name": "C", "change": 5000, "transactionCode": "A", "transactionPrice": 10.0},  # 授予，应忽略
+    ]
+
+    def setUp(self):
+        from data_provider.finnhub_fetcher import FinnhubFetcher
+        self.fetcher = FinnhubFetcher()
+        self.fetcher._api_key = "test-key"
+
+    def _resp(self, payload, status=200):
+        resp = MagicMock()
+        resp.status_code = status
+        if status >= 400:
+            resp.raise_for_status.side_effect = requests.HTTPError(f"HTTP {status}")
+        resp.json.return_value = payload
+        return resp
+
+    def test_insider_summary_aggregates_only_open_market(self):
+        with patch("data_provider.finnhub_fetcher.requests.get") as fake_get:
+            fake_get.side_effect = [self._resp({"data": self.INSIDER_ROWS}), self._resp([])]
+            summary = self.fetcher.get_insider_summary("MSFT")
+        self.assertEqual(summary["buy_txn_count"], 1)
+        self.assertEqual(summary["sell_txn_count"], 1)
+        self.assertEqual(summary["buy_shares"], 100)
+        self.assertEqual(summary["sell_shares"], 200)
+        self.assertEqual(summary["net_shares"], -100)
+        self.assertEqual(summary["buy_amount_usd"], 5000.0)
+        self.assertEqual(summary["sell_amount_usd"], -12000.0)
+        self.assertEqual(summary["net_amount_usd"], -7000.0)
+        self.assertIsNone(summary["latest_mspr"])
+
+    def test_insider_summary_non_us_returns_none(self):
+        with patch("data_provider.finnhub_fetcher.requests.get") as fake_get:
+            self.assertIsNone(self.fetcher.get_insider_summary("0700.HK"))
+        fake_get.assert_not_called()
+
+    def test_insider_no_key_returns_none(self):
+        self.fetcher._api_key = None
+        with patch("data_provider.finnhub_fetcher.requests.get") as fake_get:
+            self.assertIsNone(self.fetcher.get_insider_transactions("MSFT"))
+        fake_get.assert_not_called()
+
+    def test_insider_request_error_returns_none(self):
+        with patch("data_provider.finnhub_fetcher.requests.get") as fake_get:
+            fake_get.side_effect = requests.Timeout("boom")
+            self.assertIsNone(self.fetcher.get_insider_summary("MSFT"))
+
+    def test_insider_sentiment_failure_does_not_break_summary(self):
+        with patch("data_provider.finnhub_fetcher.requests.get") as fake_get:
+            fake_get.side_effect = [self._resp({"data": self.INSIDER_ROWS}), requests.Timeout("sentiment down")]
+            summary = self.fetcher.get_insider_summary("MSFT")
+        self.assertIsNotNone(summary)
+        self.assertIsNone(summary["latest_mspr"])
+
+    def test_insider_sentiment_accepts_bare_array_payload(self):
+        with patch("data_provider.finnhub_fetcher.requests.get") as fake_get:
+            fake_get.side_effect = [
+                self._resp({"data": self.INSIDER_ROWS}),
+                self._resp([{"year": 2026, "month": 11, "change": 12345, "mspr": 5.2}]),
+            ]
+            summary = self.fetcher.get_insider_summary("MSFT")
+        self.assertEqual(summary["latest_mspr"]["mspr"], 5.2)
+
+    def test_insider_bad_payload_returns_none(self):
+        with patch("data_provider.finnhub_fetcher.requests.get") as fake_get:
+            fake_get.return_value = self._resp({"data": {"unexpected": True}})
+            self.assertIsNone(self.fetcher.get_insider_transactions("MSFT"))
 
 
 if __name__ == '__main__':

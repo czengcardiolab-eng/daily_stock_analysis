@@ -3164,6 +3164,19 @@ class DataFetcherManager:
         """Shortcut kept for backward-compat with A-share general loop."""
         return self._supplement_quote(stock_code, primary_quote, "LongbridgeFetcher")
 
+    def get_insider_summary(self, symbol: str, days: int = 90):
+        """近 90 天内幕交易汇总（转发给实现了该方法的 fetcher）；无实现或失败 → None（fail-open）。"""
+        for fetcher in self._get_fetchers_snapshot():
+            if not hasattr(fetcher, "get_insider_summary"):
+                continue
+            try:
+                return fetcher.get_insider_summary(symbol, days=days)
+            except Exception as exc:
+                logger.warning("insider summary failed via %s: symbol=%s err=%s",
+                               type(fetcher).__name__, symbol, exc)
+                return None
+        return None
+
     def get_chip_distribution(self, stock_code: str):
         """
         获取筹码分布数据（带熔断和多数据源降级）
