@@ -1312,6 +1312,8 @@ class AgentExecutor:
                     parts.append(f"\n[系统已获取的实时行情]\n{json.dumps(context['realtime_quote'], ensure_ascii=False)}")
                 if context.get("chip_distribution"):
                     parts.append(f"\n[系统已获取的筹码分布]\n{json.dumps(context['chip_distribution'], ensure_ascii=False)}")
+                if context.get("insider_summary"):
+                    parts.append(f"\n[系统已获取的内幕交易汇总（Finnhub，近 90 天，仅公开市场买卖）]\n{json.dumps(context['insider_summary'], ensure_ascii=False, separators=(',', ':'))}")
                 if context.get("news_context"):
                     parts.append(f"\n[系统已获取的新闻与舆情情报]\n{context['news_context']}")
             else:
@@ -1319,6 +1321,8 @@ class AgentExecutor:
                     parts.append(f"\n[System-fetched realtime quote]\n{json.dumps(context['realtime_quote'], ensure_ascii=False)}")
                 if context.get("chip_distribution"):
                     parts.append(f"\n[System-fetched chip distribution]\n{json.dumps(context['chip_distribution'], ensure_ascii=False)}")
+                if context.get("insider_summary"):
+                    parts.append(f"\n[System-fetched insider transaction summary (Finnhub, last 90 days, open-market P/S only)]\n{json.dumps(context['insider_summary'], ensure_ascii=False, separators=(',', ':'))}")
                 if context.get("news_context"):
                     parts.append(f"\n[System-fetched news and sentiment intelligence]\n{context['news_context']}")
 
