@@ -23,6 +23,11 @@ logger = logging.getLogger(__name__)
 
 _FINNHUB_BASE_URL = "https://finnhub.io/api/v1"
 
+INSIDER_TXN_URL = "https://finnhub.io/api/v1/stock/insider-transactions"
+INSIDER_SENTIMENT_URL = "https://finnhub.io/api/v1/stock/insider-sentiment"
+INSIDER_LOOKBACK_DAYS = 90              # 汇总窗口：近 90 天
+INSIDER_OPEN_MARKET_CODES = {"P", "S"}  # 仅统计公开市场：P=买入，S=卖出
+
 
 class FinnhubFetcher(BaseFetcher):
     name = "FinnhubFetcher"
@@ -176,3 +181,95 @@ class FinnhubFetcher(BaseFetcher):
             if item.get('symbol') == symbol and item.get('description'):
                 return item['description']
         return None
+
+    def _insider_request(self, url, symbol, days):
+        """内幕数据通用请求：无 key / 非美股 / 请求失败 / 结构异常 → None（fail-open，不抛异常）。"""
+        if not self._api_key:
+            return None
+        if not self._is_us_stock(symbol):  # 与 get_realtime_quote 同款市场过滤
+            return None
+        to_date = datetime.now(timezone.utc).date()
+        from_date = to_date - timedelta(days=days)
+        params = {
+            "symbol": symbol,
+            "from": from_date.isoformat(),
+            "to": to_date.isoformat(),
+            "token": self._api_key,
+        }
+        try:
+            resp = requests.get(url, params=params, timeout=15)
+            resp.raise_for_status()
+            payload = resp.json()
+        except (requests.RequestException, ValueError) as exc:
+            logger.warning("finnhub insider request failed: symbol=%s err=%s", symbol, exc)
+            return None
+        # transactions 返回 {"data": [...]}；sentiment 外层结构以真实响应为准，两种形态兼容
+        rows = payload.get("data") if isinstance(payload, dict) else payload
+        if not isinstance(rows, list):
+            logger.warning("finnhub insider unexpected payload: symbol=%s", symbol)
+            return None
+        return rows
+
+    def get_insider_transactions(self, symbol, days=INSIDER_LOOKBACK_DAYS):
+        """近 N 天内幕交易明细（原始行，含全部 transactionCode；汇总口径见 get_insider_summary）。"""
+        return self._insider_request(INSIDER_TXN_URL, symbol, days)
+
+    def get_insider_sentiment(self, symbol, days=INSIDER_LOOKBACK_DAYS):
+        """近 N 天内幕情绪（月度 MSPR 序列，字段 year/month/change/mspr）。"""
+        return self._insider_request(INSIDER_SENTIMENT_URL, symbol, days)
+
+    def get_insider_summary(self, symbol, days=INSIDER_LOOKBACK_DAYS):
+        """
+        近 N 天内幕交易汇总（仅公开市场 P/S），供分析上下文使用。
+
+        口径：股数取 change 绝对值；金额 = change * transactionPrice（change 带符号，卖出为负）；
+        net_amount_usd 为净买入金额（正=净买入）。MSPR 取最近一个月，取不到则为 None。
+        无 key / 非美股 / 取数失败 → None，调用方必须 fail-open。
+        """
+        if not self._is_us_stock(symbol):  # 与 get_realtime_quote 同款市场过滤
+            return None
+        rows = self.get_insider_transactions(symbol, days=days)
+        if rows is None:
+            return None
+        buy_shares = sell_shares = 0
+        buy_amount = sell_amount = 0.0
+        buy_count = sell_count = 0
+        for row in rows:
+            code = str(row.get("transactionCode") or "").strip().upper()
+            if code not in INSIDER_OPEN_MARKET_CODES:
+                continue  # 授予(A)/转换等非公开市场交易不计入
+            try:
+                change = int(row.get("change") or 0)
+                price = float(row.get("transactionPrice") or 0.0)  # price 缺失的行按 0 计入
+            except (TypeError, ValueError):
+                continue
+            if code == "P":
+                buy_count += 1
+                buy_shares += abs(change)
+                buy_amount += change * price
+            else:
+                sell_count += 1
+                sell_shares += abs(change)
+                sell_amount += change * price
+        summary = {
+            "symbol": symbol,
+            "window_days": days,
+            "buy_txn_count": buy_count,
+            "sell_txn_count": sell_count,
+            "buy_shares": buy_shares,
+            "sell_shares": sell_shares,
+            "net_shares": buy_shares - sell_shares,
+            "buy_amount_usd": round(buy_amount, 2),
+            "sell_amount_usd": round(sell_amount, 2),  # 负值，表示卖出方向金额
+            "net_amount_usd": round(buy_amount + sell_amount, 2),
+            "latest_mspr": None,
+        }
+        sentiment = self.get_insider_sentiment(symbol, days=days)
+        if sentiment:
+            latest = max(sentiment, key=lambda m: (m.get("year") or 0, m.get("month") or 0))
+            summary["latest_mspr"] = {
+                "year": latest.get("year"),
+                "month": latest.get("month"),
+                "mspr": latest.get("mspr"),
+            }
+        return summary
