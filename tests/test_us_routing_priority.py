@@ -102,32 +102,48 @@ def test_env_example_has_no_conflict_markers() -> None:
 class TestUSRealtimeRoutingByPriority:
     """美股实时链必须与日 K 共用同一套数值优先级语义（FUTU_PRIORITY）。"""
 
-    def _realtime_order(self, fetchers, *, prefer_lb=False, is_us_index=False, futu_enabled=True):
+    def _realtime_order(self, fetchers, *, prefer_lb=False, is_us_index=False,
+                        futu_enabled=True, prefer_alpaca=False):
         manager = _manager(fetchers)
         manager._futu_realtime_enabled = lambda: futu_enabled
-        return manager._us_realtime_source_order(prefer_lb=prefer_lb, is_us_index=is_us_index)
+        return manager._us_realtime_source_order(
+            prefer_alpaca=prefer_alpaca, prefer_lb=prefer_lb, is_us_index=is_us_index)
 
     def test_default_priority_lets_futu_lead_without_longbridge(self):
         order = self._realtime_order(_defaults() + [_F("FutuFetcher", 2)])
-        assert order == ["FutuFetcher", "YfinanceFetcher", "LongbridgeFetcher"]
+        assert order == ["FutuFetcher", "YfinanceFetcher", "LongbridgeFetcher", "AlpacaFetcher"]
 
     def test_raised_futu_priority_demotes_it_in_realtime(self):
         """FUTU_PRIORITY=99 时，实时也必须先走 YFinance（blocker OR-COM-cfe2098f）。"""
         order = self._realtime_order(_defaults() + [_F("FutuFetcher", 99)])
-        assert order == ["YfinanceFetcher", "LongbridgeFetcher", "FutuFetcher"]
+        assert order == ["YfinanceFetcher", "LongbridgeFetcher", "FutuFetcher", "AlpacaFetcher"]
 
     def test_longbridge_preferred_keeps_anchor_and_demotes_futu(self):
         order = self._realtime_order(
             _defaults() + [_F("FutuFetcher", 99)], prefer_lb=True
         )
-        assert order == ["LongbridgeFetcher", "YfinanceFetcher", "FutuFetcher"]
+        assert order == ["LongbridgeFetcher", "YfinanceFetcher", "FutuFetcher", "AlpacaFetcher"]
 
     def test_unconfigured_futu_is_not_in_realtime_chain(self):
         order = self._realtime_order(_defaults() + [_F("FutuFetcher", 2)], futu_enabled=False)
-        assert order == ["YfinanceFetcher", "LongbridgeFetcher"]
+        assert order == ["YfinanceFetcher", "LongbridgeFetcher", "AlpacaFetcher"]
 
     def test_us_index_realtime_is_yfinance_only(self):
         order = self._realtime_order(
             _defaults() + [_F("FutuFetcher", 2)], is_us_index=True
         )
         assert order == ["YfinanceFetcher"]
+
+    def test_realtime_order_prefers_alpaca_when_flagged(self):
+        order = self._realtime_order(_defaults() + [_F("FutuFetcher", 2)], prefer_alpaca=True)
+        assert order == ["AlpacaFetcher", "FutuFetcher", "YfinanceFetcher", "LongbridgeFetcher"]
+
+    def test_realtime_order_alpaca_wins_over_lb(self):
+        # if/elif 链：prefer_alpaca 与 prefer_lb 同真时 Alpaca 优先；futu 关闭
+        order = self._realtime_order(_defaults(), prefer_alpaca=True, prefer_lb=True, futu_enabled=False)
+        assert order == ["AlpacaFetcher", "YfinanceFetcher", "LongbridgeFetcher"]
+
+    def test_realtime_order_alpaca_index_symbol_single_source(self):
+        # is_us_index=True 时不追加其余源，仅锚定源
+        order = self._realtime_order(_defaults(), prefer_alpaca=True, is_us_index=True)
+        assert order == ["AlpacaFetcher"]
