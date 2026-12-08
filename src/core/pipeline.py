@@ -761,6 +761,7 @@ class StockAnalysisPipeline:
             # Step 2: 获取筹码分布 - 使用统一入口，带熔断保护
             # 指数目标跳过筹码分布（INDEX_SKIP_MODULES 能力矩阵）
             chip_data = None
+            insider_summary = None
             if is_index and "chip_distribution" in INDEX_SKIP_MODULES:
                 logger.debug(f"{log_stock_name}({code}) skipping chip distribution for index target")
             else:
@@ -775,6 +776,13 @@ class StockAnalysisPipeline:
                         logger.debug(f"{log_stock_name}({code}) chip distribution fetch failed or disabled")
                 except Exception as e:
                     logger.warning(f"{log_stock_name}({code}) failed to fetch chip distribution: {e}")
+
+                # 内幕交易汇总（Finnhub，近 90 天，仅公开市场 P/S）- 分析增强项，fail-open
+                try:
+                    insider_summary = self.fetcher_manager.get_insider_summary(code)
+                except Exception as exc:
+                    # fail-open：内幕数据只是分析增强项，任何失败不得阻断主流程
+                    logger.warning("insider summary unavailable, continue without it: code=%s err=%s", code, exc)
 
             # If agent mode is explicitly enabled, or specific agent skills are configured, use the Agent analysis pipeline.
             # NOTE: use config.agent_mode (explicit opt-in) instead of
@@ -908,6 +916,7 @@ class StockAnalysisPipeline:
                     portfolio_context=portfolio_context,
                     market_structure_context=market_structure_context,
                     analysis_target=analysis_target,
+                    insider_summary=insider_summary,
                 )
 
             # Step 4: 多维度情报搜索（最新消息+风险排查+业绩预期）
@@ -1269,7 +1278,7 @@ class StockAnalysisPipeline:
             logger.error(f"{log_stock_name}({code}) analysis failed: {e}")
             logger.exception(f"{log_stock_name}({code}) detailed error:")
             return None
-    
+
     def _enhance_context(
         self,
         context: Dict[str, Any],
@@ -1280,12 +1289,13 @@ class StockAnalysisPipeline:
         fundamental_context: Optional[Dict[str, Any]] = None,
         market_phase_context: Optional[Dict[str, Any]] = None,
         portfolio_context: Optional[Dict[str, Any]] = None,
+        insider_summary: Optional[Dict[str, Any]] = None,  # 新增：近 90 天内幕交易汇总，fail-open 可为 None
     ) -> Dict[str, Any]:
         """
         增强分析上下文
-        
+
         将实时行情、筹码分布、趋势分析结果、股票名称添加到上下文中
-        
+
         Args:
             context: 原始上下文
             realtime_quote: 实时行情数据（UnifiedRealtimeQuote 或 None）
@@ -1293,13 +1303,13 @@ class StockAnalysisPipeline:
             trend_result: 趋势分析结果
             stock_name: 股票名称
             market_phase_context: 已构建的市场阶段上下文，用于标记盘中 partial bar
-            
+
         Returns:
             增强后的上下文
         """
         enhanced = context.copy()
         enhanced["report_language"] = normalize_report_language(getattr(self.config, "report_language", "zh"))
-        
+
         # 添加股票名称
         if stock_name:
             enhanced['stock_name'] = stock_name
@@ -1310,7 +1320,7 @@ class StockAnalysisPipeline:
 
         # 将运行时搜索窗口透传给 analyzer，避免与全局配置重新读取产生窗口不一致
         enhanced['news_window_days'] = getattr(self.search_service, "news_window_days", 3)
-        
+
         # 添加实时行情（兼容不同数据源的字段差异）
         if realtime_quote:
             # 使用 getattr 安全获取字段，缺失字段返回 None 或默认值
@@ -1341,7 +1351,7 @@ class StockAnalysisPipeline:
             }
             # 移除 None 值以减少上下文大小
             enhanced['realtime'] = {k: v for k, v in enhanced['realtime'].items() if v is not None}
-        
+
         # 添加筹码分布
         if chip_data:
             current_price = getattr(realtime_quote, 'price', 0) if realtime_quote else 0
@@ -1352,7 +1362,24 @@ class StockAnalysisPipeline:
                 'concentration_70': chip_data.concentration_70,
                 'chip_status': chip_data.get_chip_status(current_price or 0),
             }
-        
+
+        # 添加内幕交易汇总（Finnhub，近 90 天，仅公开市场 P/S）
+        if insider_summary:
+            enhanced['insider'] = {
+                "source": "finnhub",
+                "symbol": insider_summary["symbol"],
+                "window_days": insider_summary["window_days"],
+                "buy_txn_count": insider_summary["buy_txn_count"],
+                "sell_txn_count": insider_summary["sell_txn_count"],
+                "buy_shares": insider_summary["buy_shares"],
+                "sell_shares": insider_summary["sell_shares"],
+                "net_shares": insider_summary["net_shares"],
+                "buy_amount_usd": insider_summary["buy_amount_usd"],
+                "sell_amount_usd": insider_summary["sell_amount_usd"],
+                "net_amount_usd": insider_summary["net_amount_usd"],
+                "latest_mspr": insider_summary.get("latest_mspr"),
+            }
+
         # 添加趋势分析结果
         if trend_result:
             enhanced['trend_analysis'] = {
@@ -1783,6 +1810,7 @@ class StockAnalysisPipeline:
         portfolio_context: Optional[Dict[str, Any]] = None,
         market_structure_context: Optional[Dict[str, Any]] = None,
         analysis_target: Optional[AnalysisTarget] = None,
+        insider_summary: Optional[Dict[str, Any]] = None,  # 近 90 天内幕交易汇总，fail-open 可为 None
     ) -> Optional[AnalysisResult]:
         """
         使用 Agent 模式分析单只股票。
@@ -1832,11 +1860,13 @@ class StockAnalysisPipeline:
                 daily_market_context,
                 report_language=report_language,
             )
-            
+
             if realtime_quote:
                 initial_context["realtime_quote"] = self._safe_to_dict(realtime_quote)
             if chip_data:
                 initial_context["chip_distribution"] = self._safe_to_dict(chip_data)
+            if insider_summary:
+                initial_context["insider_summary"] = insider_summary
             if trend_result:
                 initial_context["trend_result"] = self._safe_to_dict(trend_result)
 
