@@ -783,9 +783,20 @@ class StockAnalysisPipeline:
                 except Exception as exc:
                     # fail-open：内幕数据只是分析增强项，任何失败不得阻断主流程
                     logger.warning("insider summary unavailable, continue without it: code=%s err=%s", code, exc)
+                    # 验收可观测性：每只标的记一行内幕汇总，供 smoke 日志核查（成功取数也记，静默取数无法验收）
+            if insider_summary:
+                logger.info(
+                        f"{log_stock_name}({code}) insider summary: buy_txn={insider_summary.get('buy_txn_count')} "
+                    f"sell_txn={insider_summary.get('sell_txn_count')} "
+                    f"net_amount_usd={insider_summary.get('net_amount_usd')} "
+                    f"latest_mspr={insider_summary.get('latest_mspr')}"
+                )
+else:
+    logger.info(f"{log_stock_name}({code}) insider summary: none")
 
             # If agent mode is explicitly enabled, or specific agent skills are configured, use the Agent analysis pipeline.
             # NOTE: use config.agent_mode (explicit opt-in) instead of
+            
             # config.is_agent_available() so that users who only configured an
             # API Key for the traditional analysis path are not silently
             # switched to Agent mode (which is slower and more expensive).
