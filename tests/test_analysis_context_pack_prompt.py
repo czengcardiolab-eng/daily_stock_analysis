@@ -172,7 +172,8 @@ def test_chinese_summary_renders_low_sensitivity_pack_statuses() -> None:
     assert "新闻: missing" in section
     assert "news_context_missing" in section
     assert "新闻结果数：3" in section
-    assert "intraday_realtime_overlay" in section
+    assert "intraday_realtime_overlay" not in section
+    assert "日内实时叠加（今日K线含盘中估计值）" in section
     assert "数据限制" in section
     assert "数据质量评分：76/100（可用）" in section
     assert "已知限制：行情：降级、技术：部分可用" in section
@@ -191,6 +192,8 @@ def test_english_summary_renders_readable_statuses() -> None:
     assert "quote: fallback" in section
     assert "news: missing" in section
     assert "News result count: 3" in section
+    assert "intraday_realtime_overlay" not in section
+    assert "intraday realtime overlay (today's bar includes intraday estimates)" in section
     assert "Data Limitations" in section
     assert "Data quality score: 76/100 (usable)" in section
     assert "Known limitations: quote: fallback, technical: partial" in section

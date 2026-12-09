@@ -3014,6 +3014,74 @@ class TestAnalyzerGenerateText:
         assert result.success is True
         assert result.error_message is None
 
+    def test_parse_response_normalizes_data_sources_line_zh(self):
+        """_parse_response must append a missing insider dimension and replace a non-enum technicals value."""
+        analyzer = self._make_analyzer()
+        analyzer._config_override = SimpleNamespace(report_language="zh")
+
+        from src.analyzer import GeminiAnalyzer
+        import json
+
+        response = json.dumps({
+            "sentiment_score": 55,
+            "trend_prediction": "震荡",
+            "operation_advice": "持有",
+            "data_sources": (
+                "行情: alpaca; 日线: Alpaca; 技术: intradayrealtimeoverlay;"
+                " 筹码: volumeprofile; 基本面: realtimequote; 新闻: AlpacaNews"
+            ),
+        })
+        result = GeminiAnalyzer._parse_response(analyzer, response, "600519", "贵州茅台")
+        assert result.success is True
+        assert "技术: partial" in result.data_sources
+        assert "intradayrealtimeoverlay" not in result.data_sources
+        assert "内幕: missing" in result.data_sources
+
+    def test_parse_response_normalizes_data_sources_line_en(self):
+        """_parse_response must append a missing insider dimension and replace a non-enum technicals value (EN)."""
+        analyzer = self._make_analyzer()
+        analyzer._config_override = SimpleNamespace(report_language="en")
+
+        from src.analyzer import GeminiAnalyzer
+        import json
+
+        response = json.dumps({
+            "sentiment_score": 55,
+            "trend_prediction": "Sideways",
+            "operation_advice": "Hold",
+            "data_sources": (
+                "quotes: alpaca; daily bars: Alpaca; technicals: intraday_realtime_overlay;"
+                " chips: volumeprofile; fundamentals: realtimequote; news: AlpacaNews"
+            ),
+        })
+        result = GeminiAnalyzer._parse_response(analyzer, response, "AAPL", "Apple")
+        assert result.success is True
+        assert "technicals: partial" in result.data_sources
+        assert "intraday_realtime_overlay" not in result.data_sources
+        assert "insider: missing" in result.data_sources
+
+    def test_parse_response_leaves_compliant_data_sources_line_unchanged(self):
+        """_parse_response must not rewrite a data_sources line that already follows the fixed format."""
+        analyzer = self._make_analyzer()
+        analyzer._config_override = SimpleNamespace(report_language="zh")
+
+        from src.analyzer import GeminiAnalyzer
+        import json
+
+        line = (
+            "行情: alpaca; 日线: Alpaca; 技术: partial;"
+            " 筹码: volumeprofile; 基本面: realtimequote; 新闻: AlpacaNews; 内幕: finnhub"
+        )
+        response = json.dumps({
+            "sentiment_score": 55,
+            "trend_prediction": "震荡",
+            "operation_advice": "持有",
+            "data_sources": line,
+        })
+        result = GeminiAnalyzer._parse_response(analyzer, response, "600519", "贵州茅台")
+        assert result.success is True
+        assert result.data_sources == line
+
     def test_json_parse_failure_triggers_fallback_model(self):
         """When the primary model returns non-JSON, _call_litellm must try the fallback model."""
         analyzer = self._make_analyzer()
