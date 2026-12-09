@@ -2528,7 +2528,13 @@ class GeminiAnalyzer:
     "hot_topics": "相关热点",
 
     "search_performed": true/false,
-    "data_sources": "数据来源说明"
+    "data_sources": "数据来源说明，固定格式：行情: <来源>; 日线: <来源>; 技术: <full|partial|missing>;
+筹码: <来源|missing>; 基本面: <来源>; 新闻: <来源>; 内幕: <finnhub|missing>。
+日线来源取顶层 daily_bars_source 字段（无该字段时原样取 today/yesterday 的
+data_source，不改写、不去后缀；值为 Unknown 时按 missing 处理）；
+所有 <来源> 必须原样转述上下文中给出的来源标识（不改写、不省略下划线、不自造词）；
+技术列如实填写：指标完整写 full，缺失或降级写 partial，完全缺失写 missing；
+无法确认的维度写 missing",
 }
 ```
 
@@ -2716,7 +2722,13 @@ class GeminiAnalyzer:
     "hot_topics": "相关热点",
 
     "search_performed": true/false,
-    "data_sources": "数据来源说明"
+    "data_sources": "数据来源说明，固定格式：行情: <来源>; 日线: <来源>; 技术: <full|partial|missing>;
+筹码: <来源|missing>; 基本面: <来源>; 新闻: <来源>; 内幕: <finnhub|missing>。
+日线来源取顶层 daily_bars_source 字段（无该字段时原样取 today/yesterday 的
+data_source，不改写、不去后缀；值为 Unknown 时按 missing 处理）；
+所有 <来源> 必须原样转述上下文中给出的来源标识（不改写、不省略下划线、不自造词）；
+技术列如实填写：指标完整写 full，缺失或降级写 partial，完全缺失写 missing；
+无法确认的维度写 missing",
 }
 ```
 
@@ -2879,7 +2891,14 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
     "hot_topics": "Related hot topics",
 
     "search_performed": true/false,
-    "data_sources": "Description of data sources"
+    "data_sources": "Description of data sources, fixed format: quotes: <src>; daily bars: <src>;
+technicals: <full|partial|missing>; chips: <src|missing>; fundamentals: <src>;
+news: <src>; insider: <finnhub|missing>. Daily-bars source: use the top-level
+daily_bars_source field (when absent, transcribe the data_source field of
+today/yesterday verbatim, no rewriting, no suffix stripping; treat Unknown as
+missing). Transcribe every <src> exactly as given in context (no rewriting, no
+invented names); technicals: full when complete, partial when degraded or
+incomplete, missing when absent; write missing when unconfirmed",
 }
 ```
 """
