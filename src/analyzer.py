@@ -2373,6 +2373,63 @@ def populate_decision_action_fields(
     return result
 
 
+_DATA_SOURCES_TECHNICALS_VALUES = ("full", "partial", "missing")
+
+
+def _normalize_data_sources_line(value: str, report_language: str) -> Tuple[str, bool]:
+    """Deterministically normalize a ``data_sources`` line from the LLM.
+
+    Two repairs, applied in the legacy ``_parse_response`` path only:
+
+    * append the insider dimension as ``missing`` when it is absent
+      (conservative: never claim ``finnhub`` without evidence);
+    * replace a technicals value outside ``{full, partial, missing}``
+      with ``partial`` (a non-enum value only shows up when the
+      context pack marks the technical block PARTIAL).
+
+    Returns the normalized line and whether anything changed. Blank
+    input is returned unchanged.
+    """
+    is_zh = str(report_language or "").lower() == "zh"
+    technicals_key = "技术" if is_zh else "technicals"
+    insider_key = "内幕" if is_zh else "insider"
+    insider_missing = "内幕: missing" if is_zh else "insider: missing"
+
+    text = value.strip().rstrip(";；").strip()
+    if not text:
+        return value, False
+    segments = [seg.strip() for seg in re.split(r"[;；]", text)]
+    segments = [seg for seg in segments if seg]
+
+    changed = False
+    normalized: List[str] = []
+    seen_insider = False
+    for segment in segments:
+        key, sep, val = segment.partition(":")
+        if not sep:
+            key, sep, val = segment.partition("：")
+        key_text = key.strip()
+        value_text = val.strip()
+        if key_text.lower() == technicals_key.lower():
+            lowered = value_text.lower()
+            if lowered not in _DATA_SOURCES_TECHNICALS_VALUES:
+                value_text = "partial"
+                changed = True
+            elif value_text != lowered:
+                value_text = lowered
+                changed = True
+            normalized.append(f"{key_text}: {value_text}")
+        elif key_text.lower() == insider_key.lower():
+            seen_insider = True
+            normalized.append(segment)
+        else:
+            normalized.append(segment)
+    if not seen_insider:
+        normalized.append(insider_missing)
+        changed = True
+    return "; ".join(normalized), changed
+
+
 class GeminiAnalyzer:
     """
     Gemini AI 分析器
@@ -2530,10 +2587,11 @@ class GeminiAnalyzer:
     "search_performed": true/false,
     "data_sources": "数据来源说明，固定格式：行情: <来源>; 日线: <来源>; 技术: <full|partial|missing>;
 筹码: <来源|missing>; 基本面: <来源>; 新闻: <来源>; 内幕: <finnhub|missing>。
-日线来源取顶层 daily_bars_source 字段（无该字段时原样取 today/yesterday 的
-data_source，不改写、不去后缀；值为 Unknown 时按 missing 处理）；
+日线来源取上下文包中日线块的 source 字段，原样转述（值为 Unknown 时按 missing 处理）；
 所有 <来源> 必须原样转述上下文中给出的来源标识（不改写、不省略下划线、不自造词）；
 技术列如实填写：指标完整写 full，缺失或降级写 partial，完全缺失写 missing；
+技术列只能填 full|partial|missing，禁止填入告警词或其它标识；
+7 个维度缺一不可，不得省略任一维度；
 无法确认的维度写 missing",
 }
 ```
@@ -2724,10 +2782,11 @@ data_source，不改写、不去后缀；值为 Unknown 时按 missing 处理）
     "search_performed": true/false,
     "data_sources": "数据来源说明，固定格式：行情: <来源>; 日线: <来源>; 技术: <full|partial|missing>;
 筹码: <来源|missing>; 基本面: <来源>; 新闻: <来源>; 内幕: <finnhub|missing>。
-日线来源取顶层 daily_bars_source 字段（无该字段时原样取 today/yesterday 的
-data_source，不改写、不去后缀；值为 Unknown 时按 missing 处理）；
+日线来源取上下文包中日线块的 source 字段，原样转述（值为 Unknown 时按 missing 处理）；
 所有 <来源> 必须原样转述上下文中给出的来源标识（不改写、不省略下划线、不自造词）；
 技术列如实填写：指标完整写 full，缺失或降级写 partial，完全缺失写 missing；
+技术列只能填 full|partial|missing，禁止填入告警词或其它标识；
+7 个维度缺一不可，不得省略任一维度；
 无法确认的维度写 missing",
 }
 ```
@@ -2893,12 +2952,13 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
     "search_performed": true/false,
     "data_sources": "Description of data sources, fixed format: quotes: <src>; daily bars: <src>;
 technicals: <full|partial|missing>; chips: <src|missing>; fundamentals: <src>;
-news: <src>; insider: <finnhub|missing>. Daily-bars source: use the top-level
-daily_bars_source field (when absent, transcribe the data_source field of
-today/yesterday verbatim, no rewriting, no suffix stripping; treat Unknown as
+news: <src>; insider: <finnhub|missing>. Daily-bars source: use the source field
+of the daily-bars block in the context pack, transcribed verbatim (treat Unknown as
 missing). Transcribe every <src> exactly as given in context (no rewriting, no
 invented names); technicals: full when complete, partial when degraded or
-incomplete, missing when absent; write missing when unconfirmed",
+incomplete, missing when absent; technicals must be one of full|partial|missing,
+never a warning token or any other identifier; all seven dimensions are required,
+none may be omitted; write missing when unconfirmed",
 }
 ```
 """
@@ -6289,6 +6349,22 @@ Output the complete Decision Dashboard in JSON format."""
                     exc,
                 )
                 return self._parse_text_response(response_text, code, name)
+
+            # 确定性归一化 data_sources 行：LLM 可能省略内幕维度或把告警词
+            # 填进技术列，提示词约束已连续失效，这里是最后防线。仅当 LLM
+            # 确实返回了该字段时修正；缺失时沿用默认文案。
+            raw_sources = data.get("data_sources")
+            if isinstance(raw_sources, str) and raw_sources.strip():
+                normalized_sources, sources_changed = _normalize_data_sources_line(
+                    raw_sources, report_language
+                )
+                if sources_changed:
+                    logger.warning(
+                        "Normalized data_sources line for %s: %s",
+                        code,
+                        normalized_sources,
+                    )
+                data["data_sources"] = normalized_sources
 
             # 提取 dashboard 数据
             dashboard = data.get('dashboard', None)
