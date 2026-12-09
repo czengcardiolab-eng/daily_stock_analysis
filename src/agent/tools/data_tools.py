@@ -457,6 +457,30 @@ get_chip_distribution_tool = ToolDefinition(
 # get_analysis_context
 # ============================================================
 
+def _short_source_label(source: Any) -> Optional[str]:
+    """Map a stored daily-bars source to a short display label.
+
+    Strips surrounding whitespace and a trailing ``Fetcher`` suffix;
+    prefixes such as ``realtime:`` are preserved. Returns ``None`` for
+    empty or non-string input.
+
+    Mapping happens only at this LLM reading boundary: stored
+    ``data_source`` values keep their class-name form because the ASX
+    trust checks in ``pipeline.py:596`` and ``pipeline.py:4008``
+    compare stored values against literal ``"YfinanceFetcher"``
+    (4008 is fail-closed), so normalizing stored values would break
+    them. Do not move this mapping to save time.
+    """
+    if not isinstance(source, str):
+        return None
+    label = source.strip()
+    if not label:
+        return None
+    if label.endswith("Fetcher"):
+        label = label[: -len("Fetcher")]
+    return label or None
+
+
 def _handle_get_analysis_context(stock_code: str) -> dict:
     """Get stored analysis context from database."""
     check_tool_execution()
@@ -476,6 +500,15 @@ def _handle_get_analysis_context(stock_code: str) -> dict:
             safe_context["raw_data_count"] = len(v) if isinstance(v, list) else 0
         else:
             safe_context[k] = v
+
+    # Surface the daily-bars provenance as a top-level short label so the
+    # LLM does not mistake the tool name for the data source. The stored
+    # ``today["data_source"]`` value is only read here, never rewritten.
+    today = context.get("today")
+    if isinstance(today, dict):
+        daily_label = _short_source_label(today.get("data_source"))
+        if daily_label:
+            safe_context["daily_bars_source"] = daily_label
 
     return safe_context
 
