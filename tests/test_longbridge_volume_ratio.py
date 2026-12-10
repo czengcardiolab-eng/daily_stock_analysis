@@ -37,7 +37,7 @@ def _candle(vol, ts=1700000000):
 def _fetcher_with_candles(candles):
     f = LongbridgeFetcher.__new__(LongbridgeFetcher)
     f._ts_sort_key = lambda c: getattr(c, "timestamp", 0)
-    ctx = SimpleNamespace(history_candlesticks_by_offset=lambda **kw: candles)
+    ctx = SimpleNamespace(history_candlesticks_by_offset=lambda *args, **kw: candles)
     f._get_ctx = lambda: ctx
     return f
 

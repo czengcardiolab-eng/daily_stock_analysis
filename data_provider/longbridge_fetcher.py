@@ -584,17 +584,17 @@ class LongbridgeFetcher(BaseFetcher):
                     # Legacy fallback is allowed only when the full non-empty
                     # three-piece credential exists; this keeps OAuth-only
                     # failures from being rewritten as API-key failures.
-                    for factory_name in ("from_apikey_env", "from_env"):
-                        factory = getattr(Config, factory_name, None)
-                        if factory is None:
-                            continue
+                    # longbridge 5.x dropped Config.from_env(); from_apikey_env
+                    # is the only env factory. getattr keeps this safe if the
+                    # SDK renames it again.
+                    factory = getattr(Config, "from_apikey_env", None)
+                    if factory is not None:
                         try:
                             lb_config = factory()
-                            logger.info("[Longbridge] Config.%s() succeeded", factory_name)
-                            break
+                            logger.info("[Longbridge] Config.from_apikey_env() succeeded")
                         except Exception as e:
                             logger.debug(
-                                "[Longbridge] Config.%s() failed: %s", factory_name, e
+                                "[Longbridge] Config.from_apikey_env() failed: %s", e
                             )
 
                 if lb_config is None and has_legacy:
@@ -712,18 +712,20 @@ class LongbridgeFetcher(BaseFetcher):
         try:
             from longbridge.openapi import Period, AdjustType
 
-            # history_candlesticks_by_offset 使用 keyword args 确保跨 SDK 版本兼容:
-            # 0.2.74 (Linux) 与 4.x (Windows/macOS/Python>=3.12) 的
-            # positional 签名存在差异 (0.2.74: forward, time, count; 4.x: forward, count, time)，
-            # keyword args 不受顺序影响。
+            # longbridge 5.x order is (symbol, period, adjust_type, forward,
+            # count, time) — same as 4.x; 0.2.74 used (forward, time, count).
+            # The repo pins longbridge==5.7.0 exactly, so this positional call
+            # matches the pinned SDK. (Keyword args also work in 5.x per the
+            # .pyi and the direct-test evidence; positional is used here for
+            # an unambiguous call against the pinned signature — see #2100.)
             # forward=False → 从 time 起向过去取; time 为基准时间; count 为根数。
             candles = ctx.history_candlesticks_by_offset(
-                symbol=symbol,
-                period=Period.Day,
-                adjust_type=AdjustType.NoAdjust,
-                forward=False,
-                time=datetime.now(),
-                count=6,
+                symbol,
+                Period.Day,
+                AdjustType.NoAdjust,
+                False,
+                6,
+                datetime.now(),
             )
             if not candles or len(candles) < 6:
                 return None
@@ -902,6 +904,9 @@ class LongbridgeFetcher(BaseFetcher):
         end_dt = datetime.strptime(end_date, "%Y-%m-%d").date()
 
         try:
+            # longbridge 5.x order is (symbol, period, adjust_type, start, end),
+            # same as 0.2.74/4.x, so this call is unchanged. The new
+            # trade_sessions parameter defaults to Intraday (per the 5.x .pyi).
             candles = ctx.history_candlesticks_by_date(
                 symbol,
                 Period.Day,
