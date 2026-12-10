@@ -22,6 +22,11 @@ on:
         required: false
         default: false
         type: boolean
+      us_primary_source:
+        description: '美股日线主数据源（longbridge=长桥为主+Yfinance校验 | alpaca=旧Alpaca优先）'
+        required: false
+        default: 'longbridge'
+        type: string
 
 # 并发控制：同一时间只运行一个分析任务
 concurrency:
@@ -517,6 +522,10 @@ jobs:
           if [ "${{ github.event_name }}" = "schedule" ]; then
             MODE="stocks-only"
           fi
+
+          # B1：美股日线主数据源（dispatch 可覆盖；默认 longbridge = LB 主 + Yfinance 校验）
+          export US_PRIMARY_SOURCE="${{ github.event.inputs.us_primary_source || 'longbridge' }}"
+          echo "🛰️ 美股日线主数据源: $US_PRIMARY_SOURCE"
           
           echo "=========================================="
           echo "🚀 A股自选股智能分析系统"

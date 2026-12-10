@@ -2080,9 +2080,32 @@ class DataFetcherManager:
         if is_us:
             prefer_alpaca = self._alpaca_preferred(capability="daily_data") and not is_us_index
             prefer_lb = self._longbridge_preferred(capability="daily_data") and not is_us_index
+            # B1 (D1): LB-primary dual-source routing for US equities/ETFs.
+            # Longbridge is the primary daily source, Yfinance cross-checks the
+            # latest 5 closes (<=0.5% per-bar = consistent); Alpaca is the last
+            # resort only when BOTH LB and Yfinance fail. Finnhub/AlphaVantage
+            # stay out of this chain. US indices keep YFinance-first (Longbridge
+            # has no index klines); the switch (US_PRIMARY_SOURCE=alpaca)
+            # restores the legacy Alpaca-first order.
+            us_primary_lb = (
+                not is_us_index
+                and self._us_primary_source_is_longbridge()
+            )
             if is_us_index:
                 # 指数始终 YFinance 首选（Longbridge 不提供指数K线）
                 source_order = ["YfinanceFetcher", "FinnhubFetcher"]
+            elif us_primary_lb:
+                if prefer_lb:
+                    df, source_name = self._get_daily_data_lb_primary(
+                        stock_code,
+                        start_date=start_date,
+                        end_date=end_date,
+                        days=days,
+                        fetchers=fetchers,
+                    )
+                    return df, source_name
+                # Longbridge not configured: fall through to the generic
+                # order below (YFinance first among available sources).
             elif prefer_alpaca:
                 source_order = ["AlpacaFetcher", "FinnhubFetcher", "AlphaVantageFetcher", "YfinanceFetcher", "LongbridgeFetcher"]
             elif prefer_lb:
@@ -3045,13 +3068,235 @@ class DataFetcherManager:
     def _longbridge_preferred(self, capability: str = "realtime_quote") -> bool:
         """Return True when Longbridge keys are configured and available.
 
-        When True, non-A-share routing (US & HK) uses Longbridge as the
-        primary data source with Yfinance/AkShare as fallback.
+        This only reports availability; it does NOT express routing priority
+        for US daily bars — routing priority is governed by
+        ``US_PRIMARY_SOURCE`` (Longbridge primary with Yfinance cross-check
+        by default; see ``_us_primary_source_is_longbridge``).
         """
         return self._get_fetcher_by_name(
             "LongbridgeFetcher",
             capability=capability,
         ) is not None
+
+    def _us_primary_source_is_longbridge(self) -> bool:
+        """B1 (D8): True when US_PRIMARY_SOURCE resolves to longbridge.
+
+        Reads the live config (no caching) so a runtime config refresh or a
+        dispatch override takes effect on the next call."""
+        from src.config import normalize_us_primary_source
+        import os
+
+        raw = os.getenv("US_PRIMARY_SOURCE")
+        if raw:
+            return normalize_us_primary_source(raw) == "longbridge"
+        try:
+            from src.config import get_config
+            raw = getattr(get_config(), "us_primary_source", None)
+        except Exception:
+            raw = None
+        return normalize_us_primary_source(raw) == "longbridge"
+
+    def _get_daily_data_lb_primary(
+        self,
+        stock_code: str,
+        *,
+        start_date: Optional[str],
+        end_date: Optional[str],
+        days: int,
+        fetchers: Optional[List["BaseFetcher"]] = None,
+    ) -> Tuple[pd.DataFrame, str]:
+        """B1 (D1): Longbridge-primary daily bars with a Yfinance cross-check.
+
+        Order: Longbridge main -> Yfinance cross-check of the latest 5 closes
+        (per-bar deviation <= ``lb_yf_cross_check_tolerance`` counts as
+        consistent) -> Alpaca only when BOTH LB and Yfinance fail.
+        Finnhub/AlphaVantage are NOT in this chain. A deviation keeps the LB
+        data (LB wins) but logs an English warning and marks the report via
+        the cross-check result; Yfinance failure only marks "unverified" —
+        it never blocks, never pollutes, never triggers a fallback.
+        """
+        errors: List[str] = []
+        lb_fetcher = self._get_fetcher_by_name(
+            "LongbridgeFetcher", capability="daily_data")
+        yf_fetcher = self._get_fetcher_by_name(
+            "YfinanceFetcher", capability="daily_data")
+        lb_df: Optional[pd.DataFrame] = None
+        if lb_fetcher is not None:
+            try:
+                lb_df = self._call_fetcher_method(
+                    lb_fetcher,
+                    "get_daily_data",
+                    stock_code=stock_code,
+                    start_date=start_date,
+                    end_date=end_date,
+                    days=days,
+                )
+            except Exception as e:
+                error_type, error_reason = summarize_exception(e)
+                errors.append(f"[LongbridgeFetcher] ({error_type}) {error_reason}")
+                logger.warning(
+                    "[data source failed] [LongbridgeFetcher] %s: error_type=%s, reason=%s",
+                    stock_code, error_type, error_reason,
+                )
+                self._record_daily_source_failure(lb_fetcher, "us", e)
+        if lb_df is not None and not lb_df.empty:
+            cross_check = self._cross_check_closes_with_yfinance(
+                stock_code, lb_df, yf_fetcher)
+            status = cross_check.get("status")
+            max_dev = cross_check.get("max_deviation")
+            # Carry the cross-check result on the DataFrame so downstream
+            # (A2 degradation + report rendering) can mark "daily bars not
+            # cross-verified" without changing the (DataFrame, str) contract.
+            lb_df.attrs["daily_cross_check_status"] = status
+            lb_df.attrs["daily_cross_check_max_deviation"] = max_dev
+            if status == "deviation":
+                logger.warning(
+                    "[B1] %s daily closes cross-check deviation: max=%.4f > "
+                    "%.4f; keeping Longbridge data, report should mark "
+                    "daily bars not cross-verified", stock_code,
+                    max_dev, self._cross_check_tolerance(),
+                )
+            else:
+                logger.info(
+                    "[B1] %s daily bars: source=LongbridgeFetcher "
+                    "cross_check=%s max_deviation=%s bars=%d",
+                    stock_code, status, max_dev, len(lb_df),
+                )
+            return lb_df, "LongbridgeFetcher"
+        if lb_fetcher is not None:
+            self._record_daily_source_failure(
+                lb_fetcher, "us", DataFetchError("empty daily result"))
+        # LB failed (unavailable/empty). Yfinance serves the bars marked
+        # "unverified"; Alpaca is only a last resort when BOTH fail.
+        yf_df: Optional[pd.DataFrame] = None
+        if yf_fetcher is not None:
+            try:
+                yf_df = self._call_fetcher_method(
+                    yf_fetcher,
+                    "get_daily_data",
+                    stock_code=stock_code,
+                    start_date=start_date,
+                    end_date=end_date,
+                    days=days,
+                )
+            except Exception as e:
+                error_type, error_reason = summarize_exception(e)
+                errors.append(f"[YfinanceFetcher] ({error_type}) {error_reason}")
+                logger.warning(
+                    "[data source failed] [YfinanceFetcher] %s: error_type=%s, reason=%s",
+                    stock_code, error_type, error_reason,
+                )
+                self._record_daily_source_failure(yf_fetcher, "us", e)
+        if yf_df is not None and not yf_df.empty:
+            yf_df.attrs["daily_cross_check_status"] = "unverified"
+            logger.warning(
+                "[B1] %s Longbridge unavailable; serving Yfinance daily bars "
+                "with cross_check=unverified (LB data absent)", stock_code,
+            )
+            return yf_df, "YfinanceFetcher"
+        # Both failed -> Alpaca last resort (existing failover chain takes
+        # over from the generic loop below; do NOT add Finnhub/AlphaVantage).
+        alpaca_fetcher = self._get_fetcher_by_name(
+            "AlpacaFetcher", capability="daily_data")
+        if alpaca_fetcher is not None:
+            try:
+                alpaca_df = self._call_fetcher_method(
+                    alpaca_fetcher,
+                    "get_daily_data",
+                    stock_code=stock_code,
+                    start_date=start_date,
+                    end_date=end_date,
+                    days=days,
+                )
+            except Exception as e:
+                error_type, error_reason = summarize_exception(e)
+                errors.append(f"[AlpacaFetcher] ({error_type}) {error_reason}")
+                logger.warning(
+                    "[data source failed] [AlpacaFetcher] %s: error_type=%s, reason=%s",
+                    stock_code, error_type, error_reason,
+                )
+                self._record_daily_source_failure(alpaca_fetcher, "us", e)
+                alpaca_df = None
+            if alpaca_df is not None and not alpaca_df.empty:
+                logger.warning(
+                    "[B1] %s both Longbridge and Yfinance failed; falling "
+                    "back to Alpaca as last resort", stock_code,
+                )
+                return alpaca_df, "AlpacaFetcher"
+        error_summary = (
+            f"美股 {stock_code} 获取失败:\n" + "\n".join(errors)
+            if errors else f"美股 {stock_code} 获取失败:\nB1 dual-source chain exhausted"
+        )
+        raise DataFetchError(error_summary)
+
+    def _cross_check_closes_with_yfinance(
+        self,
+        stock_code: str,
+        lb_df: pd.DataFrame,
+        yf_fetcher: Optional["BaseFetcher"],
+    ) -> Dict[str, Any]:
+        """Cross-check the latest 5 daily closes (LB vs Yfinance).
+
+        Returns {"status": consistent|deviation|unverified,
+                 "max_deviation": float|None}. Yfinance failure or an empty
+        overlap returns "unverified" — it never blocks or pollutes."""
+        if yf_fetcher is None:
+            return {"status": "unverified", "max_deviation": None}
+        try:
+            # 5 trading days ≈ 12 calendar days; days param is calendar days
+            # x2 (BaseFetcher.get_daily_data semantics), so days=6 ≈ 12 days.
+            yf_df = self._call_fetcher_method(
+                yf_fetcher,
+                "get_daily_data",
+                stock_code=stock_code,
+                start_date=None,
+                end_date=None,
+                days=6,
+            )
+        except Exception as e:
+            logger.info(
+                "[B1] %s Yfinance cross-check unavailable: %s",
+                stock_code, e,
+            )
+            return {"status": "unverified", "max_deviation": None}
+        if yf_df is None or yf_df.empty or lb_df.empty:
+            return {"status": "unverified", "max_deviation": None}
+        try:
+            lb_tail = lb_df[["date", "close"]].tail(5).copy()
+            yf_tail = yf_df[["date", "close"]].tail(5).copy()
+            # B1 fix: normalize both date columns to "%Y-%m-%d" before the
+            # merge. Yfinance dates are tz-aware (astype(str) yields
+            # '2026-12-09 00:00:00-05:00') while Longbridge dates are
+            # tz-naive ('2026-12-09'); without this the merge is always
+            # empty and the cross-check can never report "consistent".
+            lb_tail["date"] = pd.to_datetime(lb_tail["date"]).dt.strftime("%Y-%m-%d")
+            yf_tail["date"] = pd.to_datetime(yf_tail["date"]).dt.strftime("%Y-%m-%d")
+            merged = lb_tail.merge(
+                yf_tail, on="date", suffixes=("_lb", "_yf"))
+        except Exception as e:
+            logger.info(
+                "[B1] %s cross-check merge failed: %s", stock_code, e)
+            return {"status": "unverified", "max_deviation": None}
+        if merged.empty:
+            return {"status": "unverified", "max_deviation": None}
+        deviations = (
+            (merged["close_lb"] - merged["close_yf"]).abs()
+            / merged["close_yf"]
+        )
+        max_dev = float(deviations.max())
+        if max_dev <= self._cross_check_tolerance():
+            return {"status": "consistent", "max_deviation": max_dev}
+        return {"status": "deviation", "max_deviation": max_dev}
+
+    @staticmethod
+    def _cross_check_tolerance() -> float:
+        from src.config import get_config
+
+        try:
+            return float(getattr(
+                get_config(), "lb_yf_cross_check_tolerance", 0.005))
+        except Exception:
+            return 0.005
 
     def _alpaca_preferred(self, capability: str = "daily_data") -> bool:
         """Return True when Alpaca keys are configured and available."""

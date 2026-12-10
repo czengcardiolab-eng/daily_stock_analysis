@@ -1153,6 +1153,15 @@ def resolve_unified_llm_temperature(model: str) -> float:
     return 0.7
 
 
+def normalize_us_primary_source(value: Optional[str]) -> str:
+    """Normalize US_PRIMARY_SOURCE; only "alpaca" switches routing, anything
+    else (unset/empty/unknown) keeps the Longbridge-primary default."""
+    text = (value or "").strip().lower()
+    if text == "alpaca":
+        return "alpaca"
+    return "longbridge"
+
+
 def _get_litellm_provider(model: str) -> str:
     """Extract the LiteLLM provider prefix from a model string."""
     if not model:
@@ -1337,6 +1346,13 @@ class Config:
 
     # Unified temperature for all LLM calls (LLM_TEMPERATURE); legacy per-provider temps are fallback only
     llm_temperature: float = 0.7
+    # B1: US daily bars primary source. "longbridge" (default) routes US
+    # equity/ETF daily bars to Longbridge first with a Yfinance cross-check;
+    # "alpaca" preserves the legacy Alpaca-first routing.
+    us_primary_source: str = "longbridge"
+    # B1: max per-bar close deviation (fraction, 0.005 = 0.5%) tolerated when
+    # cross-checking the latest 5 daily closes between Longbridge and Yfinance.
+    lb_yf_cross_check_tolerance: float = 0.005
 
     # Provider prompt-cache controls. These do not control provider implicit cache.
     llm_prompt_cache_telemetry_enabled: bool = True
@@ -2302,6 +2318,13 @@ class Config:
             litellm_fallback_models=litellm_fallback_models,
             llm_model_routes=llm_model_routes,
             llm_temperature=resolve_unified_llm_temperature(litellm_model),
+            us_primary_source=normalize_us_primary_source(
+                os.getenv("US_PRIMARY_SOURCE")),
+            lb_yf_cross_check_tolerance=parse_env_float(
+                os.getenv("LB_YF_CROSS_CHECK_TOLERANCE"),
+                default=0.005,
+                field_name="LB_YF_CROSS_CHECK_TOLERANCE",
+            ),
             litellm_config_path=litellm_config_path,
             llm_models_source=llm_models_source,
             llm_channels=llm_channels,

@@ -717,9 +717,23 @@ class StockAnalysisPipeline:
             if _is_current_stock_cancelled():
                 return None
             # Step 1: 获取实时行情（量比、换手率等）- 使用统一入口，自动故障切换
+            # B1 (D10 cancelled, 2026-12-09 22:38): premarket runs skip the
+            # realtime quote path entirely — 05:00 ET is closed, the "live"
+            # price is by definition the latest verified daily close, and no
+            # snapshot API call is made at all. get_realtime_quote itself is
+            # preserved for other paths.
             realtime_quote = None
+            premarket_skip_quote = (
+                (market_phase_context_dict or {}).get("phase") == "premarket"
+            )
+            if premarket_skip_quote and self.config.enable_realtime_quote:
+                logger.info(
+                    f"{stock_name}({code}) premarket run: skipping realtime "
+                    "quote path; current price comes from the latest verified "
+                    "daily close"
+                )
             try:
-                if self.config.enable_realtime_quote:
+                if self.config.enable_realtime_quote and not premarket_skip_quote:
                     realtime_quote = self.fetcher_manager.get_realtime_quote(code, log_final_failure=False)
                     if realtime_quote:
                         # 股票使用实时行情名称；指数保持注册表中文名为权威显示名。
@@ -1174,6 +1188,20 @@ class StockAnalysisPipeline:
                 realtime_data = enhanced_context.get('realtime', {})
                 result.current_price = realtime_data.get('price')
                 result.change_pct = realtime_data.get('change_pct')
+                # B1: premarket fallback — the realtime quote path is skipped
+                # premarket, so realtime_data may be empty; the current price
+                # then comes from the latest verified daily close (trend_result
+                # is computed from persisted daily bars ending at the frozen
+                # target date).
+                if result.current_price is None and trend_result:
+                    fallback_price = getattr(trend_result, "current_price", None)
+                    if fallback_price:
+                        result.current_price = float(fallback_price)
+                        logger.info(
+                            "[B1] %s current_price from latest daily close "
+                            "%.2f (premarket realtime skip)", code,
+                            result.current_price,
+                        )
 
             # Step 7.6: chip_structure fallback (Issue #589) and unavailable collapse
             if result:

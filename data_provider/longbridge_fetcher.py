@@ -693,14 +693,19 @@ class LongbridgeFetcher(BaseFetcher):
         return float(int(ts))
 
     def _compute_volume_ratio(self, symbol: str, today_volume: int) -> Optional[float]:
-        """Compute volume_ratio = today_volume / avg(recent completed daily volumes).
+        """Compute volume_ratio = last completed daily volume / avg(recent 5 completed daily volumes).
 
-        Uses the most recent daily bar as \"today/incomplete\" reference window: average
-        volume of the next 5 older daily bars. Avoids local `date.today()` matching, which
-        breaks for US symbols when the shell runs in CN timezone.
+        D0-4 root fix (with B1): the numerator is the LAST COMPLETED daily
+        bar's volume (``ordered[0]``), NOT the quote's partial-day cumulative
+        volume — premarket (05:00 ET) the quote volume only covers the
+        partial session, which systematically produced 0.01-0.04 ratios
+        (partial-day volume / full-day average). The completed-bar ratio is
+        ≈1.0 for a normal session and is a real signal.
+
+        The denominator stays the mean of the next 5 older daily bars.
+        Keeps avoiding local `date.today()` matching, which breaks for US
+        symbols when the shell runs in CN timezone.
         """
-        if not today_volume or today_volume <= 0:
-            return None
         ctx = self._get_ctx()
         if ctx is None:
             return None
@@ -720,10 +725,13 @@ class LongbridgeFetcher(BaseFetcher):
                 time=datetime.now(),
                 count=6,
             )
-            if not candles or len(candles) < 2:
+            if not candles or len(candles) < 6:
                 return None
 
             ordered = sorted(candles, key=self._ts_sort_key, reverse=True)
+            last_completed_vol = int(getattr(ordered[0], "volume", 0) or 0)
+            if last_completed_vol <= 0:
+                return None
             past_vols: list = []
             for c in ordered[1:6]:
                 vol = int(getattr(c, "volume", 0) or 0)
@@ -737,7 +745,7 @@ class LongbridgeFetcher(BaseFetcher):
             if avg_vol <= 0:
                 return None
 
-            return round(today_volume / avg_vol, 2)
+            return round(last_completed_vol / avg_vol, 2)
         except Exception as e:
             logger.debug(f"[Longbridge] Failed to compute volume ratio ({symbol}): {e}")
             return None
@@ -837,6 +845,8 @@ class LongbridgeFetcher(BaseFetcher):
             if circulating > 0:
                 circ_mv = round(price * circulating, 2)
 
+        # D0-4: today_volume is no longer the ratio numerator (the last
+        # completed daily bar's volume is); keep the arg for API stability.
         volume_ratio = self._compute_volume_ratio(symbol, volume)
 
         quote = UnifiedRealtimeQuote(
