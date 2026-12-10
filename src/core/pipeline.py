@@ -608,7 +608,9 @@ class StockAnalysisPipeline:
             df, source_name = self.fetcher_manager.get_daily_data(
                 code,
                 end_date=target_date.strftime("%Y-%m-%d"),
-                days=30,
+                # A1: 30 -> 90 days (≈126 bars after the calendar-day x2
+                # conversion; 60-period indicators need >= 60 bars).
+                days=90,
             )
 
             if df is None or df.empty:
@@ -4083,7 +4085,9 @@ class StockAnalysisPipeline:
     def _prefetch_batch_data(self, stock_codes: List[str], dry_run: bool) -> None:
         # Small lists are cheaper to fetch individually.
         if len(stock_codes) >= 5:
-            daily_prefetch_count = self.fetcher_manager.prefetch_daily_klines(stock_codes, days=30)
+            # A1: keep the prefetch window consistent with the main chain
+            # (days=90 above); TickFlow prefetch only covers A-share codes.
+            daily_prefetch_count = self.fetcher_manager.prefetch_daily_klines(stock_codes, days=90)
             if daily_prefetch_count > 0:
                 logger.info(
                     "[prefetch] component=daily_kline_prefetch action=complete "

@@ -163,15 +163,40 @@ class AlpacaFetcher(BaseFetcher):
         }
         rows: List[Dict[str, Any]] = []
         page_token: Optional[str] = None
-        for _page in range(20):  # ~60-120 rows expected; loop is belt & braces
-            if page_token:
-                params["page_token"] = page_token
-            data = self._get("/v2/stocks/bars", params)
-            bars = (data.get("bars") or {}).get(symbol) or []
-            rows.extend(bars)
-            page_token = data.get("next_page_token")
-            if not page_token:
-                break
+        try:
+            for _page in range(20):  # ~60-120 rows expected; loop is belt & braces
+                if page_token:
+                    params["page_token"] = page_token
+                data = self._get("/v2/stocks/bars", params)
+                bars = (data.get("bars") or {}).get(symbol) or []
+                rows.extend(bars)
+                page_token = data.get("next_page_token")
+                if not page_token:
+                    break
+        except DataFetchError as exc:
+            # A1: a 403 on the bars endpoint often means "SIP data newer than
+            # 15 minutes" on the free plan (see _get). Retry ONCE without the
+            # feed param (account default feed), same everything else; a
+            # second failure propagates into the existing failover chain.
+            if "HTTP 403" not in str(exc):
+                raise
+            retry_params = {k: v for k, v in params.items() if k != "page_token"}
+            retry_params.pop("feed", None)
+            logger.warning(
+                "[Alpaca] bars 403 for %s: retrying once without feed param "
+                "(account default feed)", symbol
+            )
+            # A1 fix: reset rows before the retry. A 403 mid-pagination
+            # would otherwise re-fetch page 1 and double-count its bars.
+            rows = []
+            for _page in range(20):
+                data = self._get("/v2/stocks/bars", retry_params)
+                bars = (data.get("bars") or {}).get(symbol) or []
+                rows.extend(bars)
+                page_token = data.get("next_page_token")
+                if not page_token:
+                    break
+                retry_params["page_token"] = page_token
 
         if not rows:
             raise DataFetchError(f"[Alpaca] No data returned for {symbol}")
