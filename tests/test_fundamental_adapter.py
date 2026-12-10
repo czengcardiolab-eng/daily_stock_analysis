@@ -11,6 +11,13 @@ from unittest.mock import patch
 
 import pandas as pd
 
+from unittest.mock import MagicMock
+
+from data_provider.yfinance_fundamental_adapter import (
+    YfinanceFundamentalAdapter,
+    _detect_dividend_currency,
+)
+
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from data_provider.fundamental_adapter import (
@@ -169,6 +176,71 @@ class TestFundamentalAdapter(unittest.TestCase):
         payload = _build_dividend_payload(df, stock_code="600519")
         self.assertEqual(payload.get("ttm_event_count"), 1)
         self.assertAlmostEqual(payload.get("ttm_cash_dividend_per_share"), 0.3, places=6)
+
+
+class TestA5CurrencyAndMagnitude(unittest.TestCase):
+    def _ticker(self, info, dividends):
+        t = MagicMock()
+        t.info = info
+        # Real yfinance Ticker has get_info(); the adapter prefers it
+        # (line ~218). A bare MagicMock auto-creates get_info returning a
+        # MagicMock -> info becomes {} and the A5 guards never fire.
+        t.get_info = MagicMock(return_value=info)
+        t.dividends = dividends
+        t.financials = pd.DataFrame()
+        t.cashflow = pd.DataFrame()
+        t.balance_sheet = pd.DataFrame()
+        t.get_shares_full = MagicMock(return_value=None)
+        return t
+
+    def test_detect_currency_heuristic_krw_vs_usd(self):
+        t = self._ticker(
+            {"currency": "USD", "financialCurrency": "KRW"},
+            pd.Series(dtype="float64"))
+        self.assertEqual(_detect_dividend_currency(t, t.info), "KRW")
+
+    def test_detect_currency_same_currency_is_none(self):
+        t = self._ticker(
+            {"currency": "USD", "financialCurrency": "USD"},
+            pd.Series(dtype="float64"))
+        self.assertIsNone(_detect_dividend_currency(t, t.info))
+
+    def test_dividend_attrs_take_priority(self):
+        s = pd.Series([1.0], dtype="float64")
+        s.attrs["currency"] = "KRW"
+        t = self._ticker({"currency": "USD", "financialCurrency": "KRW"}, s)
+        self.assertEqual(_detect_dividend_currency(t, t.info), "KRW")
+
+    def test_mismatch_yield_is_cleared_with_error(self):
+        """SKHY case: KRW dividends vs USD price must not yield 10763%."""
+        dates = pd.to_datetime(["2026-01-10", "2026-04-10"])
+        divs = pd.Series([500.0, 500.0], index=dates, dtype="float64")
+        info = {
+            "currency": "USD", "financialCurrency": "KRW",
+            "currentPrice": 20.0, "regularMarketPrice": 20.0,
+        }
+        t = self._ticker(info, divs)
+        with patch("yfinance.Ticker", return_value=t):
+            result = YfinanceFundamentalAdapter().get_fundamental_bundle("SKHY")
+        dividend = result["earnings"]["dividend"]
+        self.assertTrue(dividend.get("currency_mismatch"))
+        self.assertIsNone(dividend.get("ttm_dividend_yield_pct"))
+        self.assertTrue(any("currency_mismatch" in e for e in result["errors"]))
+
+    def test_yield_over_20_pct_is_cleared(self):
+        """Even same-currency, a >20% yield is an anomaly -> nulled + error."""
+        dates = pd.to_datetime(["2026-01-10", "2026-04-10"])
+        divs = pd.Series([15.0, 15.0], index=dates, dtype="float64")
+        info = {
+            "currency": "USD", "financialCurrency": "USD",
+            "currentPrice": 20.0, "regularMarketPrice": 20.0,
+        }
+        t = self._ticker(info, divs)
+        with patch("yfinance.Ticker", return_value=t):
+            result = YfinanceFundamentalAdapter().get_fundamental_bundle("TEST")
+        dividend = result["earnings"]["dividend"]
+        self.assertIsNone(dividend.get("ttm_dividend_yield_pct"))
+        self.assertTrue(any("yield" in e.lower() for e in result["errors"]))
 
 
 if __name__ == "__main__":

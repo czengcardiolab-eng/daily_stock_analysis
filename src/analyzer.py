@@ -5361,23 +5361,44 @@ none may be omitted; write missing when unconfirmed",
             ttm_cash = dividend_metrics.get("ttm_cash_dividend_per_share", "N/A")
             ttm_count = dividend_metrics.get("ttm_event_count", "N/A")
             report_date = financial_report.get("report_date", "N/A")
+            # A5: currency mismatch marker for the LLM — dividends in a
+            # non-trading currency mean the yield was NOT computed; numbers
+            # must be read in their LABELED currency, never silently as USD.
+            currency_mismatch = bool(dividend_metrics.get("currency_mismatch"))
+            report_currency = (financial_report.get("currency") or "N/A")
+            currency_note = (
+                f"Dividend currency differs from price currency "
+                f"({dividend_metrics.get('dividend_currency') or 'N/A'} vs "
+                f"{dividend_metrics.get('price_currency') or 'N/A'}); "
+                "yield was NOT computed (no FX conversion applied)"
+                if currency_mismatch else ""
+            )
+            currency_note_zh = (
+                f"分红币种与股价币种不一致"
+                f"（{dividend_metrics.get('dividend_currency') or 'N/A'} vs "
+                f"{dividend_metrics.get('price_currency') or 'N/A'}），"
+                "股息率未计算（不做汇率换算）"
+                if currency_mismatch else ""
+            )
             if english:
                 prompt += f"""
 ### Financials and Dividends (value-investing view)
 | Indicator | Value | Note |
 |------|------|------|
 | Latest Report Period | {report_date} | From structured financial report fields |
-| Financial Statement Currency | {financial_report.get('currency') or 'N/A'} | Applies to revenue, profit and operating cash flow; do not relabel as quote currency |
+| Financial Statement Currency | {report_currency} | Applies to revenue, profit and operating cash flow; do not relabel as quote currency |
 | Dividend Currency | {dividend_metrics.get('currency') or 'N/A'} | Separate from financial statement currency |
-| Revenue | {financial_report.get('revenue', 'N/A')} | |
+| Revenue | {financial_report.get('revenue', 'N/A')} | Read in the financial statement currency, NOT as USD |
 | Net Profit Attributable to Parent | {financial_report.get('net_profit_parent', 'N/A')} | |
 | Operating Cash Flow | {financial_report.get('operating_cash_flow', 'N/A')} | |
 | ROE | {financial_report.get('roe', 'N/A')} | |
-| TTM Cash Dividend per Share | {ttm_cash} | Cash dividends only, pre-tax |
+| TTM Cash Dividend per Share | {ttm_cash} | Cash dividends only, pre-tax, in the DIVIDEND currency |
 | TTM Dividend Yield | {ttm_yield} | Formula: TTM cash dividend per share / current price × 100% |
 | TTM Dividend Events | {ttm_count} | |
 
 > If any field above is N/A or missing, state clearly "data unavailable, cannot judge"; never fabricate.
+> Read every number in its LABELED currency; numbers in a non-USD currency are NOT dollars.
+{f"> {currency_note}" if currency_note else ""}
 """
             else:
                 prompt += f"""
@@ -5385,17 +5406,19 @@ none may be omitted; write missing when unconfirmed",
 | 指标 | 数值 | 说明 |
 |------|------|------|
 | 最近报告期 | {report_date} | 来自结构化财报字段 |
-| 财报币种 | {financial_report.get('currency') or 'N/A'} | 营收、利润、现金流币种；不可随报价币种重标 |
+| 财报币种 | {report_currency} | 营收、利润、现金流币种；不可随报价币种重标 |
 | 分红币种 | {dividend_metrics.get('currency') or 'N/A'} | 与财报币种分别保留 |
-| 营业收入 | {financial_report.get('revenue', 'N/A')} | |
+| 营业收入 | {financial_report.get('revenue', 'N/A')} | 按财报币种理解，非美元数字不得当美元 |
 | 归母净利润 | {financial_report.get('net_profit_parent', 'N/A')} | |
 | 经营现金流 | {financial_report.get('operating_cash_flow', 'N/A')} | |
 | ROE | {financial_report.get('roe', 'N/A')} | |
-| 近12个月每股现金分红 | {ttm_cash} | 仅现金分红、税前口径 |
+| 近12个月每股现金分红 | {ttm_cash} | 仅现金分红、税前口径，按分红币种理解 |
 | TTM 股息率 | {ttm_yield} | 公式：近12个月每股现金分红 / 当前价格 × 100% |
 | TTM 分红事件数 | {ttm_count} | |
 
 > 若上述字段为 N/A 或缺失，请明确写“数据缺失，无法判断”，禁止编造。
+> 所有数字按其标注币种理解；非美元币种的数字不是美元。
+{f"> {currency_note_zh}" if currency_note_zh else ""}
 """
 
         capital_flow_block = (
