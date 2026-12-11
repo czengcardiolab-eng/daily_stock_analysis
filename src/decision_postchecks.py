@@ -17,6 +17,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
 
+from src.utils.sniper_points import parse_sniper_value
+
 # D4: minimum distance of buy/stop/target levels from current price = 0.5*ATR(14).
 ATR_MIN_DISTANCE_MULTIPLE = 0.5
 
@@ -26,6 +28,12 @@ SCORE_BANDS: Dict[str, Tuple[int, int]] = {
     "watch": (45, 59),
     "buy": (35, 65),
     "sell": (35, 65),
+    # User-approved action mapping (2026-12-11): add uses the buy band,
+    # reduce uses the sell band, and avoid/alert use the watch band.
+    "add": (35, 65),
+    "reduce": (35, 65),
+    "avoid": (45, 59),
+    "alert": (45, 59),
 }
 DEFAULT_BAND: Tuple[int, int] = (45, 59)
 
@@ -71,17 +79,26 @@ def adjust_sniper_points(
     rendered only where the report already shows them.
     """
     diags: List[str] = []
+    if not isinstance(sniper_points, dict) or not sniper_points:
+        return ({}, [])
+    parsed_levels = {
+        name: parse_sniper_value(sniper_points.get(name))
+        for name in ("ideal_buy", "secondary_buy", "stop_loss", "take_profit")
+    }
+    if all(level is None for level in parsed_levels.values()):
+        # Never silently keep model text that none of the deterministic
+        # parsers can read: surface it in logs and let the caller clear the
+        # invalid points instead of rendering unverified levels.
+        return ({}, ["unparseable_levels"])
     price = _numeric(current_price)
     atr = _numeric(atr_14)
     if price is None or atr is None:
         return ({}, ["atr_or_price_missing"])
-    if not isinstance(sniper_points, dict) or not sniper_points:
-        return ({}, [])
 
     min_dist = ATR_MIN_DISTANCE_MULTIPLE * atr
     adjusted: Dict[str, float] = {}
     for name in ("ideal_buy", "secondary_buy", "stop_loss", "take_profit"):
-        lvl = _numeric(sniper_points.get(name))
+        lvl = parsed_levels.get(name)
         if lvl is None:
             continue
         if name == "take_profit":
@@ -123,9 +140,9 @@ def clamp_sentiment_score(score: Any, decision_type: str) -> Tuple[int, int, str
     """D7: unify band clamping for ALL final sentiment scores.
 
     Returns (adjusted, raw, band_name). The caller records raw/adjusted via
-    _record_decision_score_calibration. hold/watch -> [45,59], buy/sell ->
-    [35,65]. This makes the keyword fallback's 65/35 land inside the buy/sell
-    band (Lam decision (3): 65/35 may still appear).
+    _record_decision_score_calibration. hold/watch/avoid/alert -> [45,59],
+    buy/sell/add/reduce -> [35,65]. This makes the keyword fallback's 65/35
+    land inside the buy/sell band (Lam decision (3): 65/35 may still appear).
     """
     try:
         raw = int(score)

@@ -121,3 +121,32 @@ def find_sniper_points(data: Mapping[str, Any]) -> Optional[Mapping[str, Any]]:
             return found
 
     return None
+
+
+def format_sniper_value(value: Any, current_price: Any = None) -> Optional[str]:
+    """Format a level with percentage recomputed against current price.
+
+    Returns None when the level itself is unparseable so callers can keep
+    their existing N/A handling. Model-written percentages are discarded.
+    """
+    level = parse_sniper_value(value)
+    if level is None:
+        return None
+    current = parse_sniper_value(current_price)
+    if current is None:
+        return f"{level:.2f}"
+    pct = (level - current) / current * 100.0
+    return f"{level:.2f} ({pct:+.2f}%)"
+
+
+def current_price_from_result(result: Any, dashboard: Any = None) -> Any:
+    """Resolve current price from dashboard price_position, then result."""
+    if isinstance(dashboard, Mapping):
+        data_perspective = dashboard.get("data_perspective")
+        if isinstance(data_perspective, Mapping):
+            price_position = data_perspective.get("price_position")
+            if isinstance(price_position, Mapping):
+                current = price_position.get("current_price")
+                if parse_sniper_value(current) is not None:
+                    return current
+    return getattr(result, "current_price", None)

@@ -435,19 +435,41 @@ def apply_decision_postchecks(
     # --- A3: sniper points min distance (0.5*ATR) ---
     battle = dash.get("battle_plan")
     if isinstance(battle, dict) and isinstance(battle.get("sniper_points"), dict):
+        original_points = battle["sniper_points"]
         adjusted, diags = adjust_sniper_points(
-            battle["sniper_points"],
+            original_points,
             current_price=current_price,
             atr_14=atr_14,
         )
-        if "inverted_after_push" in diags:
+        if adjusted:
+            battle["sniper_points"] = adjusted
+            result.sniper_points_invalid = False
+        elif original_points and "atr_or_price_missing" not in diags:
+            # Unparseable or inverted levels must never render as
+            # model-made operation points. Missing price/ATR is logged as a
+            # warning below and left for price-sanity diagnostics, which can
+            # still interpret relative levels such as "5% below MA20".
             battle["sniper_points"] = {}
             result.sniper_points_invalid = True
-        elif adjusted:
-            battle["sniper_points"] = adjusted
-        if diags:
-            logger.info("[A3] sniper post-check %s: %s",
-                        getattr(result, "code", "?"), diags)
+        log = logger.warning if any(
+            diag in diags
+            for diag in ("unparseable_levels", "inverted_after_push", "atr_or_price_missing")
+        ) else logger.info
+        log(
+            "[A3] sniper decision %s: current_price=%s atr_14=%s "
+            "min_distance=%s adjusted=%s diagnostics=%s",
+            getattr(result, "code", "?"),
+            current_price,
+            atr_14,
+            (0.5 * float(atr_14)) if isinstance(atr_14, (int, float)) else None,
+            adjusted,
+            diags,
+        )
+    else:
+        logger.info(
+            "[A3] sniper decision %s: no sniper points present",
+            getattr(result, "code", "?"),
+        )
 
     # --- A8: volume availability (premarket: prefer daily-derived ratio) ---
     volume_ratio = None
@@ -478,6 +500,65 @@ def apply_decision_postchecks(
         )
         if cdiags:
             battle["action_checklist"] = new_checklist
+
+
+def finalize_decision_score(result: Any) -> None:
+    """Clamp the final sentiment score once, after all guardrails.
+
+    The final public action (already refreshed by the caller) determines the
+    band; decision_type is the fallback when the action is ambiguous/None.
+    Existing calibration from an earlier downgrade branch keeps its original
+    raw score, so this central pass never double-clamps or rewrites history.
+    """
+    from src.decision_postchecks import clamp_sentiment_score
+    from src.schemas.decision_scale import score_band_metadata
+
+    final_action = normalize_decision_action(getattr(result, "action", None))
+    if final_action is None:
+        final_action = normalize_decision_action(
+            getattr(result, "decision_type", None)
+        ) or "watch"
+    adjusted, current, band = clamp_sentiment_score(
+        getattr(result, "sentiment_score", 50), final_action
+    )
+    dashboard = getattr(result, "dashboard", None)
+    if not isinstance(dashboard, dict):
+        dashboard = {}
+        result.dashboard = dashboard
+    existing = dashboard.get("decision_score_calibration")
+    raw_score = current
+    guardrail_reason = "unified_band_clamp"
+    if isinstance(existing, dict):
+        try:
+            existing_raw = int(existing.get("raw_score"))
+            existing_adjusted = int(existing.get("adjusted_score"))
+        except (TypeError, ValueError):
+            existing_raw = existing_adjusted = None
+        if existing_raw is not None and existing_adjusted == current:
+            raw_score = existing_raw
+        if existing.get("guardrail_reason"):
+            guardrail_reason = str(existing["guardrail_reason"])
+    result.sentiment_score = adjusted
+    calibration = score_band_metadata(raw_score)
+    calibration.update(
+        {
+            "raw_score": raw_score,
+            "adjusted_score": adjusted,
+            "final_action": final_action,
+            "score_band_name": band,
+            "guardrail_reason": guardrail_reason,
+        }
+    )
+    dashboard["decision_score_calibration"] = calibration
+    logger.info(
+        "[A7] final score clamp %s: action=%s raw=%s current=%s adjusted=%s band=%s",
+        getattr(result, "code", "?"),
+        final_action,
+        raw_score,
+        current,
+        adjusted,
+        band,
+    )
 
 
 class StockAnalysisPipeline:
@@ -1027,6 +1108,8 @@ class StockAnalysisPipeline:
                     market_structure_context=market_structure_context,
                     analysis_target=analysis_target,
                     insider_summary=insider_summary,
+                    daily_bar_count=len(df) if df is not None else None,
+                    premarket_skip_quote=premarket_skip_quote,
                 )
 
             # Step 4: 多维度情报搜索（最新消息+风险排查+业绩预期）
@@ -1340,6 +1423,7 @@ class StockAnalysisPipeline:
                     report_type=report_type.value,
                     previous_operation_advice=action_source_advice,
                 )
+                finalize_decision_score(result)
                 sniper_context = enhanced_context
                 if trend_result is not None:
                     sniper_context = {**enhanced_context, "trend_result": self._safe_to_dict(trend_result)}
@@ -1946,6 +2030,8 @@ class StockAnalysisPipeline:
         market_structure_context: Optional[Dict[str, Any]] = None,
         analysis_target: Optional[AnalysisTarget] = None,
         insider_summary: Optional[Dict[str, Any]] = None,  # 近 90 天内幕交易汇总，fail-open 可为 None
+        daily_bar_count: Optional[int] = None,
+        premarket_skip_quote: bool = False,
     ) -> Optional[AnalysisResult]:
         """
         使用 Agent 模式分析单只股票。
@@ -2192,6 +2278,13 @@ class StockAnalysisPipeline:
                 )
                 action_chain_valid = pipeline_start_action is not None
                 fill_price_position_if_needed(result, trend_result, realtime_quote)
+                apply_decision_postchecks(
+                    result,
+                    trend_result,
+                    realtime_quote,
+                    premarket_skip_quote,
+                    market_phase_summary,
+                )
                 realtime_data = initial_context.get("realtime_quote", {})
                 if isinstance(realtime_data, dict):
                     result.current_price = realtime_data.get("price")
@@ -2224,6 +2317,7 @@ class StockAnalysisPipeline:
                     analysis_context_pack_overview=analysis_context_pack_overview,
                     report_language=getattr(result, "report_language", None)
                     or getattr(self.config, "report_language", "zh"),
+                    daily_bar_count=daily_bar_count,
                 )
                 if adjustments:
                     logger.info("[phase_decision_guardrail] Applied agent adjustments for %s: %s", code, adjustments)
@@ -2281,6 +2375,7 @@ class StockAnalysisPipeline:
                     result.market_structure_context = market_structure_context
                 result.market_phase_summary = market_phase_summary
                 result.analysis_context_pack_overview = analysis_context_pack_overview
+                finalize_decision_score(result)
                 final_action = normalize_decision_action(getattr(result, "action", None))
                 if isinstance(result.dashboard, dict):
                     result.dashboard.pop("agent_disagreement_explanation", None)

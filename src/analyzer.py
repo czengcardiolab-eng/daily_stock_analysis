@@ -1857,17 +1857,31 @@ def _bound_hold_watch_sentiment_score(
     reason: Optional[str] = None,
     final_action: str = "watch",
 ) -> None:
-    # A7/D7: single centralized band definition. hold/watch -> [45,59],
-    # buy/sell -> [35,65]. Kept as a module function so the keyword fallback
-    # and every clamp path share one rule; calibration still records raw vs
-    # adjusted for log review.
-    from src.decision_postchecks import clamp_sentiment_score
+    # A7/D7: single centralized band definition. hold/watch/avoid/alert ->
+    # [45,59]; buy/sell/add/reduce -> [35,65]. Kept as a module function so
+    # the keyword fallback and every clamp path share one rule; calibration
+    # still records raw vs adjusted for log review.
+    from src.decision_postchecks import SCORE_BANDS, clamp_sentiment_score
 
     final_action_key = str(final_action or "watch").strip().lower()
-    if final_action_key not in ("buy", "sell", "hold", "watch"):
+    if final_action_key not in SCORE_BANDS:
         final_action_key = "watch"
     adjusted_score, score, _ = clamp_sentiment_score(
         getattr(result, "sentiment_score", 50), final_action_key)
+    # Preserve the original raw score if an earlier branch already clamped;
+    # the pipeline finalizer applies the same rule and must not double-count.
+    dashboard = getattr(result, "dashboard", None)
+    existing = (
+        dashboard.get("decision_score_calibration")
+        if isinstance(dashboard, dict)
+        else None
+    )
+    if isinstance(existing, dict):
+        try:
+            if int(existing.get("adjusted_score")) == score:
+                score = int(existing.get("raw_score"))
+        except (TypeError, ValueError):
+            pass
     result.sentiment_score = adjusted_score
     _record_decision_score_calibration(
         result,
@@ -2494,7 +2508,7 @@ class GeminiAnalyzer:
         "core_conclusion": {
             "one_sentence": "一句话核心结论（30字以内，直接告诉用户做什么）",
             "signal_type": "🟢买入信号/🟡持有观望/🔴卖出信号/⚠️风险警告",
-            "time_sensitivity": "立即行动/今日内/本周内/不急",
+            "time_sensitivity": "开盘关注/今日内/本周内/不急",
             "position_advice": {
                 "no_position": "空仓者建议：具体操作指引",
                 "has_position": "持仓者建议：具体操作指引"
@@ -2689,7 +2703,7 @@ class GeminiAnalyzer:
         "core_conclusion": {
             "one_sentence": "一句话核心结论（30字以内，直接告诉用户做什么）",
             "signal_type": "🟢买入信号/🟡持有观望/🔴卖出信号/⚠️风险警告",
-            "time_sensitivity": "立即行动/今日内/本周内/不急",
+            "time_sensitivity": "开盘关注/今日内/本周内/不急",
             "position_advice": {
                 "no_position": "空仓者建议：具体操作指引",
                 "has_position": "持仓者建议：具体操作指引"
@@ -2876,7 +2890,7 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
         "core_conclusion": {
             "one_sentence": "One-sentence core conclusion (at most 30 words, tell the user exactly what to do)",
             "signal_type": "🟢Buy Signal/🟡Hold and Watch/🔴Sell Signal/⚠️Risk Warning",
-            "time_sensitivity": "Act now/Today/This week/No rush",
+            "time_sensitivity": "Watch at open/Today/This week/No rush",
             "position_advice": {
                 "no_position": "Advice for those without a position: concrete action",
                 "has_position": "Advice for holders: concrete action"
@@ -4439,6 +4453,14 @@ none may be omitted; write missing when unconfirmed",
                     requested_temperature,
                     model_list=recovery_model_list,
                 )
+                if generation_config.get("decision_call"):
+                    logger.info(
+                        "[Temperature] path=legacy decision=True model=%s "
+                        "requested=%s effective=%s",
+                        model,
+                        requested_temperature,
+                        call_kwargs.get("temperature", "omitted"),
+                    )
                 route_context = build_provider_cache_route_context(
                     model=model,
                     provider=usage_provider,
@@ -4999,6 +5021,7 @@ none may be omitted; write missing when unconfirmed",
                 # A7/D6: decision calls use the low decision temperature to
                 # reduce same-data score swings; non-decision calls keep 0.7.
                 "temperature": getattr(config, "llm_decision_temperature", 0.1),
+                "decision_call": True,
             }
             # Per-stock LLM routing (LLM_MODEL_ROUTES): SPY/QQQ prompts are too
             # large for Groq's free TPM limit, route them to SiliconFlow only.
@@ -6168,7 +6191,7 @@ Output the complete Decision Dashboard in JSON format."""
                 elif f == "dashboard.phase_decision.action_window":
                     lines.append("- dashboard.phase_decision.action_window: phase-aware action window")
                 elif f == "dashboard.phase_decision.immediate_action":
-                    lines.append("- dashboard.phase_decision.immediate_action: act now / wait / watch / no intraday action")
+                    lines.append("- dashboard.phase_decision.immediate_action: watch at open / wait / watch / no intraday action")
                 elif f == "dashboard.phase_decision.watch_conditions":
                     lines.append("- dashboard.phase_decision.watch_conditions: list of watch conditions")
                 elif f == "dashboard.phase_decision.next_check_time":
@@ -6198,7 +6221,7 @@ Output the complete Decision Dashboard in JSON format."""
             elif f == "dashboard.phase_decision.action_window":
                 lines.append("- dashboard.phase_decision.action_window: 阶段化行动窗口")
             elif f == "dashboard.phase_decision.immediate_action":
-                lines.append("- dashboard.phase_decision.immediate_action: 立即行动/等待确认/观察/无盘中动作")
+                lines.append("- dashboard.phase_decision.immediate_action: 开盘关注/等待确认/观察/无盘中动作")
             elif f == "dashboard.phase_decision.watch_conditions":
                 lines.append("- dashboard.phase_decision.watch_conditions: 观察条件数组")
             elif f == "dashboard.phase_decision.next_check_time":
