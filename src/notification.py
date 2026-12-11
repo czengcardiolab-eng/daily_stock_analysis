@@ -1645,6 +1645,20 @@ class NotificationService(
                             f"| 🎊 {labels['take_profit_label']} | {self._clean_sniper_value(sniper.get('take_profit', 'N/A'))} |",
                             "",
                         ])
+                    elif getattr(result, 'sniper_points_invalid', False):
+                        # A3: points were emptied because stop<buy<target could
+                        # not be repaired within 0.5*ATR; say so instead of
+                        # silently dropping the section.
+                        report_lines.extend([
+                            f"**📍 {labels['action_points_heading']}**",
+                            "",
+                            _nlabel(
+                                "Points invalid: levels could not be repaired within 0.5xATR; no operation points shown.",
+                                "位点无效：调整后仍倒挂，已清空操作点位。",
+                                "포인트 무효: 0.5xATR 내에서 수정 불가, 진입 포인트 없음.",
+                            ),
+                            "",
+                        ])
                     # 仓位策略
                     position = battle.get('position_strategy')
                     position = position if isinstance(position, dict) else {}

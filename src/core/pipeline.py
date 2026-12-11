@@ -400,6 +400,86 @@ def _symbol_scope_lookup_values(code: str, market: str) -> List[str]:
     return values
 
 
+def apply_decision_postchecks(
+    result: Any,
+    trend_result: Any,
+    realtime_quote: Any,
+    premarket_skip_quote: bool,
+    market_phase_summary: Any,
+) -> None:
+    """A3/A8/A4 deterministic post-checks on result.dashboard (in place).
+
+    Single insertion point in Step 7.7 after fill_price_position_if_needed.
+    All reads/writes target the real dashboard dict shapes; AnalysisResult
+    object attributes are left to the guardrail / clamp functions.
+    """
+    from src.decision_postchecks import (
+        adjust_sniper_points,
+        override_checklist,
+    )
+    from src.data_completeness import volume_is_unavailable
+
+    dash = getattr(result, "dashboard", None)
+    if not isinstance(dash, dict):
+        return
+
+    # --- current price + ATR(14) from real production sources ---
+    dp = dash.get("data_perspective") or {}
+    price_position = dp.get("price_position") or {}
+    current_price = price_position.get("current_price")
+    quant_factors = getattr(trend_result, "quant_factors", None) or {}
+    if isinstance(trend_result, dict):
+        quant_factors = trend_result.get("quant_factors") or {}
+    atr_14 = quant_factors.get("atr_14") if isinstance(quant_factors, dict) else None
+
+    # --- A3: sniper points min distance (0.5*ATR) ---
+    battle = dash.get("battle_plan")
+    if isinstance(battle, dict) and isinstance(battle.get("sniper_points"), dict):
+        adjusted, diags = adjust_sniper_points(
+            battle["sniper_points"],
+            current_price=current_price,
+            atr_14=atr_14,
+        )
+        if "inverted_after_push" in diags:
+            battle["sniper_points"] = {}
+            result.sniper_points_invalid = True
+        elif adjusted:
+            battle["sniper_points"] = adjusted
+        if diags:
+            logger.info("[A3] sniper post-check %s: %s",
+                        getattr(result, "code", "?"), diags)
+
+    # --- A8: volume availability (premarket: prefer daily-derived ratio) ---
+    volume_ratio = None
+    turnover_rate = None
+    va = dp.get("volume_analysis") or {}
+    if isinstance(va, dict):
+        volume_ratio = va.get("volume_ratio")
+        turnover_rate = va.get("turnover_rate")
+    if volume_ratio in (None, "") and trend_result is not None:
+        volume_ratio = getattr(trend_result, "volume_ratio_5d", None)
+    vol_unavailable = volume_is_unavailable(volume_ratio, turnover_rate)
+    if isinstance(va, dict) and vol_unavailable:
+        va["volume_status"] = "数据缺失"
+        va["volume_meaning"] = "量能数据缺失，无法判断量能状态"
+        dp["volume_analysis"] = va
+        logger.info("[A8] volume assertions cleared for %s (ratio=%s premarket=%s)",
+                    getattr(result, "code", "?"), volume_ratio, premarket_skip_quote)
+
+    # --- A4: deterministically fill checklist items 1/2/3 ---
+    if isinstance(battle, dict) and isinstance(battle.get("action_checklist"), list):
+        new_checklist, cdiags = override_checklist(
+            battle["action_checklist"],
+            ma5=price_position.get("ma5"),
+            ma10=price_position.get("ma10"),
+            ma20=price_position.get("ma20"),
+            bias_ma5=price_position.get("bias_ma5"),
+            volume_unavailable=vol_unavailable,
+        )
+        if cdiags:
+            battle["action_checklist"] = new_checklist
+
+
 class StockAnalysisPipeline:
     """
     股票分析主流程调度器
@@ -1216,6 +1296,14 @@ class StockAnalysisPipeline:
             # Step 7.7: price_position fallback
             if result:
                 fill_price_position_if_needed(result, trend_result, realtime_quote)
+
+                # A3/A8/A4: deterministic post-checks on dashboard dicts (the
+                # LLM text is only a soft hint). Run after price_position is
+                # filled so current_price/ATR are available, before guardrail.
+                apply_decision_postchecks(
+                    result, trend_result, realtime_quote,
+                    premarket_skip_quote, market_phase_summary)
+
                 action_source_advice = getattr(result, "operation_advice", None)
                 stabilize_decision_with_structure(result, trend_result, fundamental_context)
                 adjustments = apply_phase_decision_guardrails(
