@@ -112,6 +112,37 @@ def _safe_float(value: Any) -> Optional[float]:
         return None
 
 
+def _format_score_with_raw(result: Any, report_language: str = "zh") -> str:
+    """Display score, appending the pre-clamp raw score when it differs.
+
+    The decision pipeline clamps sentiment_score into the action band
+    (watch/hold [45,59], buy/sell [35,65]) and records the original in
+    dashboard.decision_score_calibration.raw_score. Showing both keeps the
+    band consistency while restoring differentiation between stocks pinned
+    at the band edge. Missing calibration renders the plain score.
+    """
+    score = getattr(result, "sentiment_score", None)
+    dashboard = getattr(result, "dashboard", None)
+    calibration = (
+        dashboard.get("decision_score_calibration")
+        if isinstance(dashboard, dict)
+        else None
+    )
+    raw = calibration.get("raw_score") if isinstance(calibration, dict) else None
+    try:
+        raw_int = int(raw) if raw is not None else None
+        score_int = int(score) if score is not None else None
+    except (TypeError, ValueError):
+        return str(score)
+    if raw_int is None or score_int is None or raw_int == score_int:
+        return str(score)
+    if report_language == "en":
+        return f"{score} (raw {raw_int})"
+    if report_language == "ko":
+        return f"{score} (원점수 {raw_int})"
+    return f"{score}（原始 {raw_int}）"
+
+
 def _format_strategy_skill_items(items: Any, report_language: str = "zh") -> str:
     none_text = get_report_labels(report_language).get("none_label", "None")
     if not isinstance(items, list):
@@ -1034,7 +1065,7 @@ class NotificationService(
                 report_lines.append(
                     f"{emoji} **{self._get_display_name(r, report_language)}({r.code})**: "
                     f"{signal_text} | "
-                    f"{labels['score_label']} {r.sentiment_score} | "
+                    f"{labels['score_label']} {_format_score_with_raw(r, report_language)} | "
                     f"{localize_trend_prediction(r.trend_prediction, report_language)}"
                 )
                 news_disclosure = self._empty_news_disclosure(r, report_language)
@@ -1051,7 +1082,7 @@ class NotificationService(
                     f"### {emoji} {self._get_display_name(result, report_language)} ({result.code})",
                     "",
                     f"**{labels['action_advice_label']}：{signal_text}** | "
-                    f"**{labels['score_label']}：{result.sentiment_score}** | "
+                    f"**{labels['score_label']}：{_format_score_with_raw(result, report_language)}** | "
                     f"**{labels['trend_label']}：{localize_trend_prediction(result.trend_prediction, report_language)}** | "
                     f"**Confidence：{confidence_stars}**",
                     "",
@@ -1460,7 +1491,7 @@ class NotificationService(
                 report_lines.append(
                     f"{signal_emoji} **{display_name}({r.code})**: "
                     f"{signal_text} | "
-                    f"{labels['score_label']} {r.sentiment_score} | "
+                    f"{labels['score_label']} {_format_score_with_raw(r, report_language)} | "
                     f"{localize_trend_prediction(r.trend_prediction, report_language)}"
                 )
                 if self._report_summary_only:
@@ -1833,7 +1864,7 @@ class NotificationService(
                 lines.append(
                     f"{signal_emoji} **{stock_name}({r.code})**: "
                     f"{signal_text} | "
-                    f"{labels['score_label']} {r.sentiment_score} | "
+                    f"{labels['score_label']} {_format_score_with_raw(r, report_language)} | "
                     f"{localize_trend_prediction(r.trend_prediction, report_language)}"
                 )
                 news_disclosure = self._empty_news_disclosure(r, report_language)
@@ -2015,7 +2046,7 @@ class NotificationService(
             lines.append(f"### {emoji} {self._get_display_name(result, report_language)}({result.code})")
             lines.append(
                 f"**{signal_text}** | "
-                f"{labels['score_label']}:{result.sentiment_score} | "
+                f"{labels['score_label']}:{_format_score_with_raw(result, report_language)} | "
                 f"{localize_trend_prediction(result.trend_prediction, report_language)}"
             )
             news_disclosure = self._empty_news_disclosure(result, report_language)
@@ -2107,7 +2138,7 @@ class NotificationService(
             lines.append(
                 f"**{name}({r.code})** {emoji} "
                 f"{signal_text} | "
-                f"{labels['score_label']} {r.sentiment_score} | {one}"
+                f"{labels['score_label']} {_format_score_with_raw(r, report_language)} | {one}"
             )
             news_disclosure = self._empty_news_disclosure(r, report_language)
             if news_disclosure:
@@ -2148,7 +2179,7 @@ class NotificationService(
         lines = [
             f"## {signal_emoji} {stock_name} ({result.code})",
             "",
-            f"> {report_date} | {labels['score_label']}: **{result.sentiment_score}** | {localize_trend_prediction(result.trend_prediction, report_language)}",
+            f"> {report_date} | {labels['score_label']}: **{_format_score_with_raw(result, report_language)}** | {localize_trend_prediction(result.trend_prediction, report_language)}",
             "",
         ]
 
@@ -2436,6 +2467,8 @@ class NotificationService(
                 "concept_bottom": [],
                 "institution": {},
                 "institution_status": None,
+                "capital_flow": {},
+                "capital_flow_status": None,
             }
 
         earnings_block = ctx.get("earnings") if isinstance(ctx.get("earnings"), dict) else {}
@@ -2468,6 +2501,12 @@ class NotificationService(
         institution_block = ctx.get("institution") if isinstance(ctx.get("institution"), dict) else {}
         institution_data = institution_block.get("data") if isinstance(institution_block.get("data"), dict) else {}
 
+        # US capital flow (Longbridge large-order net inflow) — renders only
+        # when the pipeline filled the block; other markets stay not_supported.
+        capital_flow_block = ctx.get("capital_flow") if isinstance(ctx.get("capital_flow"), dict) else {}
+        capital_flow_data = capital_flow_block.get("data") if isinstance(capital_flow_block.get("data"), dict) else {}
+        stock_flow = capital_flow_data.get("stock_flow") if isinstance(capital_flow_data.get("stock_flow"), dict) else {}
+
         return {
             "financial_report": financial_report,
             "growth": growth_data,
@@ -2479,6 +2518,8 @@ class NotificationService(
             "concept_bottom": concept_bottom,
             "institution": institution_data,
             "institution_status": institution_block.get("status"),
+            "capital_flow": stock_flow,
+            "capital_flow_status": capital_flow_block.get("status"),
         }
 
     def _append_fundamental_blocks(self, lines: List[str], result: AnalysisResult) -> None:
@@ -2494,6 +2535,7 @@ class NotificationService(
 
         self._append_financial_summary(lines, blocks, labels)
         self._append_shareholder_return(lines, blocks, labels, report_language)
+        self._append_capital_flow(lines, blocks, report_language)
         self._append_institutional_flow(lines, blocks, labels)
         self._append_related_boards(lines, blocks, labels)
 
@@ -2632,6 +2674,62 @@ class NotificationService(
         if a >= 1e4 or round(a) >= 1e4:
             return f"{sign}{a / 1e4:.2f} 万股"
         return f"{sign}{a:.0f} 股"
+
+    def _append_capital_flow(
+        self,
+        lines: List[str],
+        blocks: Dict[str, Any],
+        report_language: str = "zh",
+    ) -> None:
+        """Append the one-line US capital-flow summary (Longbridge).
+
+        Renders only when the capital_flow block reached status='ok' with a
+        large-order net figure; no-data stocks get no line at all (the
+        guardrail downgrade wording already covers the unavailable case).
+        """
+        if blocks.get("capital_flow_status") != "ok":
+            return
+        flow = blocks.get("capital_flow") or {}
+        main_net = _safe_float(flow.get("main_net_inflow"))
+        if main_net is None:
+            return
+        total_net = _safe_float(flow.get("total_net_inflow"))
+        session_date = self._format_text(flow.get("session_date"))
+        tail_share = _safe_float(flow.get("tail_share"))
+        tail_dominated = tail_share is not None and abs(tail_share) > 0.5
+
+        def _signed(value: float, inflow_word: str, outflow_word: str) -> str:
+            word = inflow_word if value >= 0 else outflow_word
+            return f"{word} {self._format_amount_cn(abs(value), 'USD')}"
+
+        if report_language == "en":
+            text = (
+                f"Capital flow (Longbridge, {session_date} US session): "
+                f"large-order net {_signed(main_net, 'inflow', 'outflow')}"
+            )
+            if total_net is not None:
+                text += f", total net {_signed(total_net, 'inflow', 'outflow')}"
+            if tail_dominated:
+                text += " (last 30 minutes dominated; read with caution)"
+        elif report_language == "ko":
+            text = (
+                f"자금 흐름(Longbridge, {session_date} 미국 세션): "
+                f"대형 주문 순{_signed(main_net, '유입', '유출')}"
+            )
+            if total_net is not None:
+                text += f", 전체 순{_signed(total_net, '유입', '유출')}"
+            if tail_dominated:
+                text += " (마지막 30분이 지배적; 해석 주의)"
+        else:
+            text = (
+                f"资金流（长桥，{session_date} 美股时段）："
+                f"大单净{_signed(main_net, '流入', '流出')}"
+            )
+            if total_net is not None:
+                text += f"，总净{_signed(total_net, '流入', '流出')}"
+            if tail_dominated:
+                text += "（尾盘 30 分钟占主导，谨慎解读）"
+        lines.extend([f"> {text}", ""])
 
     def _append_institutional_flow(
         self,
@@ -3245,7 +3343,7 @@ class NotificationBuilder:
             name = get_localized_stock_name(r.name, r.code, report_language)
             lines.append(
                 f"{emoji} {name}({r.code}): {display_advice} | "
-                f"{labels['score_label']} {r.sentiment_score}"
+                f"{labels['score_label']} {_format_score_with_raw(r, report_language)}"
             )
 
         return "\n".join(lines)
