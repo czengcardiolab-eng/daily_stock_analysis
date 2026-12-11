@@ -1346,6 +1346,10 @@ class Config:
 
     # Unified temperature for all LLM calls (LLM_TEMPERATURE); legacy per-provider temps are fallback only
     llm_temperature: float = 0.7
+    # Decision-call temperature (LLM_DECISION_TEMPERATURE); lower = more
+    # deterministic scoring/decision outputs. Non-decision calls keep
+    # llm_temperature.
+    llm_decision_temperature: float = 0.1
     # B1: US daily bars primary source. "longbridge" (default) routes US
     # equity/ETF daily bars to Longbridge first with a Yfinance cross-check;
     # "alpaca" preserves the legacy Alpaca-first routing.
@@ -2318,6 +2322,11 @@ class Config:
             litellm_fallback_models=litellm_fallback_models,
             llm_model_routes=llm_model_routes,
             llm_temperature=resolve_unified_llm_temperature(litellm_model),
+            llm_decision_temperature=parse_env_float(
+                os.getenv("LLM_DECISION_TEMPERATURE"),
+                default=0.1,
+                field_name="LLM_DECISION_TEMPERATURE",
+            ),
             us_primary_source=normalize_us_primary_source(
                 os.getenv("US_PRIMARY_SOURCE")),
             lb_yf_cross_check_tolerance=parse_env_float(
