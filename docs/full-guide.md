@@ -1517,6 +1517,7 @@ PUSHOVER_API_TOKEN=your_api_token
 
 ### Longbridge（长桥）
 - 美股/港股数据兜底，补充 YFinance 缺失的量比、换手率、PE 等字段
+- 美股资金流：配置长桥凭据后，基本面管线会用 `capital_distribution`/`capital_flow` 填充美股 `capital_flow` 区块（大单净额作为主力净流入信号，盘前运行取上一美股交易日全天数据），供决策护栏确认/降级与报告资金流行展示；取数失败保持 `not_supported` fail-open，不影响主链路。报告评分在钳制分与原始分不同时显示为「评分 45（原始 35）」
 - 新接入推荐使用 Longbridge 官方 OAuth 2.0：client_id 优先使用 `LONGBRIDGE_OAUTH_CLIENT_ID`，留空且没有 Legacy Access Token 时兼容使用 `LONGBRIDGE_APP_KEY`；先在可交互环境执行 `python scripts/generate_longbridge_oauth_token.py --client-id <client_id>` 生成 SDK token 缓存
 - GitHub Actions / Docker 等 headless 环境不能在分析任务里等待浏览器授权；可将本机 `~/.longbridge/openapi/tokens/<client_id>` 文件 base64 后配置为 `LONGBRIDGE_OAUTH_TOKEN_CACHE_B64`
 - OAuth 运行时依赖 SDK 提供 `OAuthBuilder` / `Config.from_oauth`；若当前 Linux/Docker 环境只能安装旧版 SDK，日志会明确提示并自动跳过 Longbridge，不影响 YFinance / AkShare 兜底

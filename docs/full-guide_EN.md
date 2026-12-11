@@ -1370,6 +1370,7 @@ System defaults to AkShare (free), also supports other data sources:
 
 ### Longbridge
 - Optional fallback for US/HK stocks, mainly used to supplement fields that YFinance may miss
+- US capital flow: with Longbridge credentials configured, the fundamental pipeline fills the US `capital_flow` block from `capital_distribution`/`capital_flow` (large-order net as the main-flow signal; premarket runs use the previous completed US session) for decision-guardrail confirmation and the report capital-flow line; fetch failures stay `not_supported` (fail-open). Report scores show the pre-clamp raw score when it differs, e.g. `Score 45 (raw 35)`
 - New integrations should use Longbridge OAuth 2.0: the client id is read from `LONGBRIDGE_OAUTH_CLIENT_ID`, or from `LONGBRIDGE_APP_KEY` when no Legacy Access Token is configured; run `python scripts/generate_longbridge_oauth_token.py --client-id <client_id>` once on an interactive machine to generate the SDK token cache
 - For GitHub Actions / Docker headless runs, base64 the local `~/.longbridge/openapi/tokens/<client_id>` file and store it as `LONGBRIDGE_OAUTH_TOKEN_CACHE_B64`
 - OAuth runtime support requires SDK APIs `OAuthBuilder` and `Config.from_oauth`; if a Linux/Docker environment can only install the older SDK, the app logs a clear warning and skips Longbridge while keeping YFinance / AkShare fallback available
