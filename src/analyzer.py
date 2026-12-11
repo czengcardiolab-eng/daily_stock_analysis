@@ -2548,7 +2548,7 @@ class GeminiAnalyzer:
         "phase_decision": {
             "phase_context": {"phase": "premarket/intraday/lunch_break/closing_auction/postmarket/non_trading/unknown"},
             "action_window": "盘前计划/盘中跟踪/午间确认/收盘前风控/盘后复盘/非交易日观察",
-            "immediate_action": "立即行动/等待确认/观察/止损止盈预警/禁止追高/无盘中动作",
+            "immediate_action": "开盘关注/等待确认/观察/止损止盈预警/禁止追高/无盘中动作",
             "watch_conditions": ["观察条件1", "观察条件2"],
             "next_check_time": "下一次检查点或市场本地时间",
             "confidence_reason": "置信度理由，说明阶段和数据质量限制",
@@ -2743,7 +2743,7 @@ class GeminiAnalyzer:
         "phase_decision": {
             "phase_context": {"phase": "premarket/intraday/lunch_break/closing_auction/postmarket/non_trading/unknown"},
             "action_window": "盘前计划/盘中跟踪/午间确认/收盘前风控/盘后复盘/非交易日观察",
-            "immediate_action": "立即行动/等待确认/观察/止损止盈预警/禁止追高/无盘中动作",
+            "immediate_action": "开盘关注/等待确认/观察/止损止盈预警/禁止追高/无盘中动作",
             "watch_conditions": ["观察条件1", "观察条件2"],
             "next_check_time": "下一次检查点或市场本地时间",
             "confidence_reason": "置信度理由，说明阶段和数据质量限制",
@@ -2913,7 +2913,7 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
         "phase_decision": {
             "phase_context": {"phase": "premarket/intraday/lunch_break/closing_auction/postmarket/non_trading/unknown"},
             "action_window": "Pre-market plan/Intraday tracking/Midday confirmation/Pre-close risk control/Post-market review/Non-trading-day watch",
-            "immediate_action": "Act now/Wait for confirmation/Watch/Stop-loss or take-profit alert/Do not chase/No intraday action",
+            "immediate_action": "Watch at open/Wait for confirmation/Watch/Stop-loss or take-profit alert/Do not chase/No intraday action",
             "watch_conditions": ["Watch condition 1", "Watch condition 2"],
             "next_check_time": "Next checkpoint or market-local time",
             "confidence_reason": "Reason for the confidence level, including phase and data-quality limits",

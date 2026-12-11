@@ -146,7 +146,7 @@ LEGACY_DEFAULT_AGENT_SYSTEM_PROMPT = """你是一位专注于趋势交易的{mar
         "phase_decision": {{
             "phase_context": {{"phase": "premarket/intraday/lunch_break/closing_auction/postmarket/non_trading/unknown"}},
             "action_window": "盘前计划/盘中跟踪/午间确认/收盘前风控/盘后复盘/非交易日观察",
-            "immediate_action": "立即行动/等待确认/观察/止损止盈预警/禁止追高/无盘中动作",
+            "immediate_action": "开盘关注/等待确认/观察/止损止盈预警/禁止追高/无盘中动作",
             "watch_conditions": ["观察条件1", "观察条件2"],
             "next_check_time": "下一次检查点或市场本地时间",
             "confidence_reason": "置信度理由，说明阶段和数据质量限制",
@@ -305,7 +305,7 @@ AGENT_SYSTEM_PROMPT = """你是一位{market_role}投资分析 Agent，拥有数
         "phase_decision": {{
             "phase_context": {{"phase": "premarket/intraday/lunch_break/closing_auction/postmarket/non_trading/unknown"}},
             "action_window": "盘前计划/盘中跟踪/午间确认/收盘前风控/盘后复盘/非交易日观察",
-            "immediate_action": "立即行动/等待确认/观察/止损止盈预警/禁止追高/无盘中动作",
+            "immediate_action": "开盘关注/等待确认/观察/止损止盈预警/禁止追高/无盘中动作",
             "watch_conditions": ["观察条件1", "观察条件2"],
             "next_check_time": "下一次检查点或市场本地时间",
             "confidence_reason": "置信度理由，说明阶段和数据质量限制",
@@ -502,7 +502,7 @@ Your final response must be a valid JSON object following this structure:
         "phase_decision": {{
             "phase_context": {{"phase": "premarket/intraday/lunch_break/closing_auction/postmarket/non_trading/unknown"}},
             "action_window": "Pre-market plan / Intraday tracking / Midday check / Pre-close control / Post-market review / Non-trading watch",
-            "immediate_action": "Act now / Wait for confirmation / Watch / Stop or target alert / Avoid chasing / No intraday action",
+            "immediate_action": "Watch at open / Wait for confirmation / Watch / Stop or target alert / Avoid chasing / No intraday action",
             "watch_conditions": ["Watch condition 1", "Watch condition 2"],
             "next_check_time": "Next check point or local market time",
             "confidence_reason": "Reason for confidence noting phase and data quality limits",

@@ -1334,6 +1334,39 @@ class NotificationService(
         """Return *value* if it is a list, otherwise an empty list."""
         return value if isinstance(value, list) else []
 
+    @staticmethod
+    def _degraded_stock_items(result: Any) -> List[str]:
+        """Return (name, reasons) for a degraded result, else empty."""
+        dash = getattr(result, "dashboard", None)
+        if not isinstance(dash, dict) or not dash.get("data_degraded"):
+            return []
+        reasons = dash.get("data_degraded_reasons") or ["数据不全"]
+        return [str(r) for r in reasons if str(r).strip()]
+
+    def _build_degraded_banner(
+        self,
+        results: List[AnalysisResult],
+        report_language: str,
+    ) -> str:
+        """B4 (D11): top red bold banner; one entry per degraded stock."""
+        entries: List[str] = []
+        for r in results or []:
+            reasons = self._degraded_stock_items(r)
+            if not reasons:
+                continue
+            name = self._get_display_name(r, report_language)
+            code = getattr(r, "code", "")
+            entries.append(f"{name}({code})（{'、'.join(reasons)}）")
+        if not entries:
+            return ""
+        if report_language == "en":
+            lead = "⚠️ Some stocks have incomplete data; conclusions are indicative only: "
+        elif report_language == "ko":
+            lead = "⚠️ 일부 종목의 데이터가 불완전하여 결론은 참고용입니다: "
+        else:
+            lead = "⚠️ 以下股票数据不全，结论仅供参考："
+        return f'<span style="color:red"><b>{lead}{"、".join(entries)}</b></span>'
+
     def generate_dashboard_report(
         self,
         results: List[AnalysisResult],
@@ -1397,6 +1430,12 @@ class NotificationService(
             f"> {labels['analyzed_prefix']} **{len(results)}** {labels['stock_unit']} | "
             f"🟢{labels['buy_label']}:{buy_count} 🟡{labels['watch_label']}:{hold_count} 🔴{labels['sell_label']}:{sell_count}",
         ]
+        # B4 (D11): top red banner listing degraded stocks and their missing
+        # items. Consumes ONLY the A2 verdict written by the guardrail. Raw
+        # inline HTML passes through markdown2 (verified: no safe_mode).
+        degraded_banner = self._build_degraded_banner(results, report_language)
+        if degraded_banner:
+            report_lines.extend(["", degraded_banner])
         self._append_market_status_line(report_lines, results, report_language)
 
         # === 新增：分析结果摘要 (Issue #112) ===
@@ -1435,8 +1474,11 @@ class NotificationService(
                 # 股票名称（优先使用 dashboard 或 result 中的名称，转义 *ST 等特殊字符）
                 stock_name = self._get_display_name(result, report_language)
 
+                degraded_tag = ""
+                if self._degraded_stock_items(result):
+                    degraded_tag = ' <span style="color:red"><b>⚠️ 数据不全</b></span>'
                 report_lines.extend([
-                    f"## {signal_emoji} {stock_name} ({result.code})",
+                    f"## {signal_emoji} {stock_name} ({result.code}){degraded_tag}",
                     "",
                 ])
                 # ========== 舆情与基本面概览（放在最前面）==========

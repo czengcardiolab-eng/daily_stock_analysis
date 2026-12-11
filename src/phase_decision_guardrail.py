@@ -119,6 +119,7 @@ def apply_phase_decision_guardrails(
     market_phase_summary: Optional[Dict[str, Any]],
     analysis_context_pack_overview: Optional[Dict[str, Any]],
     report_language: str = "zh",
+    daily_bar_count: Optional[int] = None,
 ) -> List[str]:
     """Apply phase/data-quality guardrails to an AnalysisResult in place."""
 
@@ -156,8 +157,43 @@ def apply_phase_decision_guardrails(
     core_degraded = _has_core_degraded_block(overview)
     initially_high_confidence = _is_high_confidence(getattr(result, "confidence_level", ""))
 
+    # A2 (D2): data-completeness gate, independent of market phase. Compute the
+    # verdict once (shared with B4 banner) and force a wait-class decision for
+    # degraded stocks. daily_bar_count is supplied by the pipeline from the
+    # fetched df length (it is not in the overview).
+    from src.data_completeness import compute_data_degradation
+
+    degraded, degraded_reasons = compute_data_degradation(overview, daily_bar_count)
+    dashboard["data_degraded"] = degraded
+    dashboard["data_degraded_reasons"] = degraded_reasons
+    if degraded:
+        # B4 reads these flags when rendering the top red banner.
+        adjustments.append("data_degraded")
+        if str(getattr(result, "decision_type", "") or "").lower() == "buy":
+            result.decision_type = "hold"
+            adjustments.append("decision_type_buy_capped_data_degraded")
+        result.confidence_level = localize_confidence_level("low", language)
+        # Prefer the premarket-safe wording; D3 renames the display enum
+        # "立即行动" -> "开盘关注", so echo that when the model wrote the old term.
+        current_action = str(phase_decision.get("immediate_action") or "")
+        if "立即行动" in current_action or "Act now" in current_action:
+            phase_decision["immediate_action"] = _reason_text(
+                language,
+                en="Watch at the open",
+                zh="开盘关注",
+                ko="장 시작 시 관찰",
+            )
+        advice = str(getattr(result, "operation_advice", "") or "")
+        if "立即行动" in advice or "立即买入" in advice:
+            result.operation_advice = advice.replace("立即行动", "开盘关注").replace("立即买入", "开盘后关注")
+            adjustments.append("operation_advice_degraded_rewrite")
+
     if core_degraded and initially_high_confidence:
-        result.confidence_level = localize_confidence_level("medium", language)
+        if not degraded:
+            # The A2 gate already capped confidence to low; it takes
+            # precedence over this older medium cap, which only applies
+            # when the gate did not fire.
+            result.confidence_level = localize_confidence_level("medium", language)
         reason = _reason_text(
             language,
             en="Core quote, daily-bar, or technical data is degraded; high confidence was capped.",

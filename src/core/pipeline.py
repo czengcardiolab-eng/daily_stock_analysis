@@ -908,6 +908,10 @@ class StockAnalysisPipeline:
                 frozen = get_frozen_target_date()
                 end_date = frozen if frozen else get_market_now(_mkt).date()
                 start_date = end_date - timedelta(days=89)  # ~60 trading days for MA60
+                # A2: df must be bound even when no daily bars exist, so the
+                # Step 7.7 daily_bar_count=len(df) guard reads None instead of
+                # raising NameError on the degraded-data path.
+                df = None
                 historical_bars = self.db.get_data_range(code, start_date, end_date)
                 if historical_bars:
                     df = pd.DataFrame([bar.to_dict() for bar in historical_bars])
@@ -1220,6 +1224,8 @@ class StockAnalysisPipeline:
                     analysis_context_pack_overview=analysis_context_pack_overview,
                     report_language=getattr(result, "report_language", None)
                     or getattr(self.config, "report_language", "zh"),
+                    # A2: bar count comes from the fetched df (not in overview).
+                    daily_bar_count=len(df) if df is not None else None,
                 )
                 if adjustments:
                     logger.info("[phase_decision_guardrail] Applied adjustments for %s: %s", code, adjustments)
