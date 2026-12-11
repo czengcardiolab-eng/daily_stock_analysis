@@ -61,7 +61,7 @@ from src.schemas.decision_action import (
     display_operation_advice_for_result,
 )
 from src.schemas.decision_scale import extract_decision_guardrail_reason
-from src.utils.sniper_points import find_sniper_points
+from src.utils.sniper_points import current_price_from_result, find_sniper_points, format_sniper_value
 from src.utils.data_processing import (
     extract_realtime_detail_fields,
     normalize_model_used,
@@ -1623,12 +1623,12 @@ class HistoryService:
                 report_lines.extend([
                     f"**📍 {labels['action_points_heading']}**",
                     "",
-                    f"| {labels['action_points_heading']} | {labels['current_price_label']} |",
+                    f"| {labels['action_points_heading']} | {'Price (vs current price)' if report_language == 'en' else '가격 (현재가 대비)' if report_language == 'ko' else '价格（相对现价）'} |",
                     "|---------|------|",
-                    f"| 🎯 {labels['ideal_buy_label']} | {self._clean_sniper_value(sniper.get('ideal_buy', 'N/A'))} |",
-                    f"| 🔵 {labels['secondary_buy_label']} | {self._clean_sniper_value(sniper.get('secondary_buy', 'N/A'))} |",
-                    f"| 🛑 {labels['stop_loss_label']} | {self._clean_sniper_value(sniper.get('stop_loss', 'N/A'))} |",
-                    f"| 🎊 {labels['take_profit_label']} | {self._clean_sniper_value(sniper.get('take_profit', 'N/A'))} |",
+                    f"| 🎯 {labels['ideal_buy_label']} | {self._format_sniper_value(sniper.get('ideal_buy', 'N/A'), current_price_from_result(result, dashboard))} |",
+                    f"| 🔵 {labels['secondary_buy_label']} | {self._format_sniper_value(sniper.get('secondary_buy', 'N/A'), current_price_from_result(result, dashboard))} |",
+                    f"| 🛑 {labels['stop_loss_label']} | {self._format_sniper_value(sniper.get('stop_loss', 'N/A'), current_price_from_result(result, dashboard))} |",
+                    f"| 🎊 {labels['take_profit_label']} | {self._format_sniper_value(sniper.get('take_profit', 'N/A'), current_price_from_result(result, dashboard))} |",
                     "",
                 ])
             # 仓位策略
@@ -1793,6 +1793,11 @@ class HistoryService:
         if not text:
             return ""
         return text.replace('*', r'\*')
+
+    @classmethod
+    def _format_sniper_value(cls, value: Any, current_price: Any = None) -> str:
+        formatted = format_sniper_value(value, current_price)
+        return formatted if formatted is not None else cls._clean_sniper_value(value)
 
     @staticmethod
     def _clean_sniper_value(value: Any) -> str:

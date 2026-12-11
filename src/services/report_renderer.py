@@ -42,6 +42,7 @@ from src.schemas.decision_action import (
     display_operation_advice_for_result,
     localize_action_label,
 )
+from src.utils.sniper_points import current_price_from_result, format_sniper_value
 from src.utils.data_processing import (
     normalize_model_used,
     signal_attribution_has_content,
@@ -84,8 +85,11 @@ def _md_cell(val: Any, default: str = "N/A") -> str:
     return _escape_unescaped_pipes(text)
 
 
-def _clean_sniper_value(val: Any) -> str:
-    """Format sniper point value for display (strip label prefixes and sanitize cells)."""
+def _clean_sniper_value(val: Any, current_price: Any = None) -> str:
+    """Format sniper point value; percentages are vs current price."""
+    formatted = format_sniper_value(val, current_price)
+    if formatted is not None:
+        return _escape_unescaped_pipes(formatted)
     if val is None:
         return "N/A"
     if isinstance(val, (int, float)) and not isinstance(val, bool):
@@ -202,6 +206,9 @@ def render(
             "stock_name": _escape_md(rn),
             "localized_operation_advice": display_advice,
             "localized_trend_prediction": localize_trend_prediction(r.trend_prediction, report_language),
+            "current_price": current_price_from_result(
+                r, getattr(r, "dashboard", None)
+            ),
         })
 
     display_buckets = [

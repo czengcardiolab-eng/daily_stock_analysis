@@ -583,18 +583,19 @@ class TestLongbridgeFetcherMocked(unittest.TestCase):
         self.assertEqual(quote.volume_ratio, expected_ratio)
 
     def test_volume_ratio_history_candlesticks_by_offset_arg_order(self):
-        """Regression for #2100: verify keyword args used in
-        history_candlesticks_by_offset call, immune to positional signature
-        drift between longbridge 0.2.74 (Linux: forward, time, count)
-        and 4.x (Windows/macOS/Python>=3.12: forward, count, time).
-
-        Before the fix, `_compute_volume_ratio` invoked
-        `ctx.history_candlesticks_by_offset(symbol, period, adjust_type, forward, 6, datetime.now())`
-        — i.e. `time` slot got `6` (int) and `count` slot got `datetime.now()`,
-        which made the PyO3 binding raise
+        """Regression for #2100, updated for the longbridge 5.x-only pin:
+        history_candlesticks_by_offset is called positionally in 5.x order
+        (symbol, period, adjust_type, forward, count, time). Verify the call
+        passes count=6 in the count slot and a datetime in the time slot —
+        not swapped (the pre-#2100 bug passed time=6 / count=datetime, which
+        made the PyO3 binding raise
         `argument 'time': 'int' object cannot be converted to 'PyDateTime'`
         inside the longbridge SDK, swallowed into DEBUG log and surfaced as
-        volume_ratio=None.
+        volume_ratio=None).
+
+        0.2.74 used (forward, time, count) and 4.x used (forward, count, time);
+        the 5.x order matches 4.x. The repo pins longbridge==5.7.0 exactly,
+        so the positional order is stable.
         """
         import types
         from datetime import datetime as dt_cls, date as dt_date, timedelta
@@ -626,32 +627,34 @@ class TestLongbridgeFetcherMocked(unittest.TestCase):
                 fetcher.get_realtime_quote("AAPL")
 
             ctx.history_candlesticks_by_offset.assert_called_once()
-            call_kwargs = ctx.history_candlesticks_by_offset.call_args.kwargs
-            # keyword args 跨 SDK 版本契约兼容：
-            # 0.2.74 positional signature: (symbol, period, adjust_type, forward, time, count)
-            # 4.x positional signature: (symbol, period, adjust_type, forward, count, time)
-            # keyword args 不受位置变化影响
-            self.assertIn("time", call_kwargs, "keyword arg 'time' must be present")
-            self.assertIn("count", call_kwargs, "keyword arg 'count' must be present")
-            self.assertIn("symbol", call_kwargs, "keyword arg 'symbol' must be present")
-            self.assertIsInstance(call_kwargs["time"], dt_cls,
-                f"time kwarg got {call_kwargs['time']!r} (type {type(call_kwargs['time']).__name__}); "
-                "expected datetime — see #2100")
-            self.assertIsInstance(call_kwargs["count"], int,
-                f"count kwarg got {call_kwargs['count']!r} (type {type(call_kwargs['count']).__name__}); "
+            call = ctx.history_candlesticks_by_offset.call_args
+            # The 5.x call is positional (no kwargs).
+            self.assertEqual(call.kwargs, {},
+                "the 5.x by_offset call is positional; no kwargs expected")
+            args = call.args
+            # 5.x positional order: (symbol, period, adjust_type, forward, count, time)
+            self.assertEqual(len(args), 6)
+            self.assertEqual(args[0], "AAPL.US")
+            self.assertIs(args[1], mock_lb_openapi.Period.Day)
+            self.assertIs(args[2], mock_lb_openapi.AdjustType.NoAdjust)
+            self.assertIs(args[3], False)
+            self.assertIsInstance(args[4], int,
+                f"count slot got {args[4]!r} (type {type(args[4]).__name__}); "
                 "expected int — see #2100")
-            self.assertEqual(call_kwargs["count"], 6)
-            self.assertEqual(call_kwargs["symbol"], "AAPL.US")
+            self.assertEqual(args[4], 6)
+            self.assertIsInstance(args[5], dt_cls,
+                f"time slot got {args[5]!r} (type {type(args[5]).__name__}); "
+                "expected datetime — see #2100")
             mocked_dt.now.assert_called()
 
-    def test_volume_ratio_keyword_args_cross_sdk_compat(self):
-        """Verify keyword args work regardless of positional signature drift.
+    def test_volume_ratio_positional_args_5x(self):
+        """Verify the 5.x positional call: no kwargs, and the count/time
+        slots hold (6, datetime) in the 5.x order
+        (symbol, period, adjust_type, forward, count, time).
 
-        Simulates a 4.x-style mock where positional order is
-        (symbol, period, adjust_type, forward, count, time) — the opposite
-        of 0.2.74's (symbol, period, adjust_type, forward, time, count).
-        Keyword args in the production code make both signatures callable
-        with the same keyword dict.
+        Replaces the old keyword-args cross-SDK test: the repo now pins
+        longbridge==5.7.0 exactly, so the call is positional per the pinned
+        5.x order (which matches the old 4.x order).
         """
         import types
         from datetime import datetime as dt_cls, date as dt_date, timedelta
@@ -683,12 +686,17 @@ class TestLongbridgeFetcherMocked(unittest.TestCase):
                 fetcher.get_realtime_quote("AAPL")
 
             ctx.history_candlesticks_by_offset.assert_called_once()
-            call_kwargs = ctx.history_candlesticks_by_offset.call_args.kwargs
-            self.assertEqual(call_kwargs["count"], 6,
-                "count should be 6 regardless of positional signature version")
-            self.assertIsInstance(call_kwargs["time"], dt_cls,
-                "time should be datetime even when 4.x positional order is (forward, count, time)")
-            self.assertEqual(call_kwargs["symbol"], "AAPL.US")
+            call = ctx.history_candlesticks_by_offset.call_args
+            self.assertEqual(call.kwargs, {},
+                "the 5.x by_offset call is positional; no kwargs expected")
+            args = call.args
+            self.assertEqual(len(args), 6)
+            self.assertEqual(args[0], "AAPL.US")
+            self.assertIs(args[3], False)
+            self.assertEqual(args[4], 6,
+                "count should be 6 in the 5.x positional order")
+            self.assertIsInstance(args[5], dt_cls,
+                "time should be datetime in the 5.x positional order")
 
     def test_quote_api_failure_returns_none(self):
         """If ctx.quote() raises, return None gracefully."""

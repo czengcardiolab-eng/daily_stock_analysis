@@ -133,6 +133,31 @@ def _epoch_to_date(value: Any) -> Optional[str]:
         return None
 
 
+def _detect_dividend_currency(ticker: Any, info: Dict[str, Any]) -> Optional[str]:
+    """A5: detect the dividend currency for ADR mismatch checks (heuristic).
+
+    Order: dividends series attrs ``currency`` (usually empty in yfinance)
+    -> financialCurrency-vs-currency heuristic (``financialCurrency`` is the
+    financial-statement currency, an approximation of the dividend currency,
+    not identical to it; e.g. SKHY KRW financials traded in USD). Returns
+    None when undetectable (treated as no mismatch)."""
+    try:
+        dividends = getattr(ticker, "dividends", None)
+    except Exception:
+        dividends = None
+    if dividends is not None:
+        attrs = getattr(dividends, "attrs", None)
+        if isinstance(attrs, dict):
+            series_currency = str(attrs.get("currency") or "").upper() or None
+            if series_currency:
+                return series_currency
+    financial_currency = str(info.get("financialCurrency") or "").upper() or None
+    trading_currency = str(info.get("currency") or "").upper() or None
+    if financial_currency and trading_currency and financial_currency != trading_currency:
+        return financial_currency
+    return None
+
+
 def _convert_to_yf_symbol(stock_code: str) -> str:
     """Convert internal code to yfinance ticker. Lightweight inline reproduction
     of YFinanceFetcher._convert_stock_code to avoid pulling the full fetcher
@@ -203,6 +228,14 @@ class YfinanceFundamentalAdapter:
         # renderer can suffix per-block currency tags correctly.
         financial_currency = str(info.get("financialCurrency") or info.get("currency") or "").upper() or None
         dividend_currency = str(info.get("currency") or info.get("financialCurrency") or "").upper() or None
+        # A5 (D5): dividend currency detection for ADR mismatch. `info.currency`
+        # is the TRADING currency and must not silently stand in for the
+        # dividend currency (SKHY: KRW dividends traded in USD). Heuristic:
+        # dividends series attrs currency first (usually empty), then
+        # financialCurrency-vs-currency — financialCurrency is the financial
+        # statement currency, an APPROXIMATION of the dividend currency, not
+        # the same thing (to be re-verified against real yfinance payloads).
+        detected_dividend_currency = _detect_dividend_currency(ticker, info)
 
         # ---------------- growth block ----------------
         growth_payload: Dict[str, Any] = {
@@ -283,6 +316,29 @@ class YfinanceFundamentalAdapter:
             "roe": growth_payload.get("roe"),
             "currency": financial_currency,
         }
+        # A5: revenue magnitude sanity vs info.totalRevenue (same-currency
+        # cross-check). A >10x discrepancy between the statement revenue and
+        # the info aggregate indicates a scale mix-up (e.g. SKHY 10x distortion);
+        # the value is nulled and an error recorded instead of propagating.
+        info_total_revenue = _safe_float(info.get("totalRevenue"))
+        if (
+            revenue_latest is not None
+            and info_total_revenue is not None
+            and info_total_revenue > 0
+            and revenue_latest > 0
+        ):
+            magnitude_ratio = max(revenue_latest, info_total_revenue) / min(
+                revenue_latest, info_total_revenue)
+            if magnitude_ratio > 10.0:
+                result["errors"].append(
+                    f"financial_report:revenue_magnitude:{magnitude_ratio:.1f}"
+                )
+                logger.warning(
+                    "[A5] %s revenue magnitude off by %.1fx vs info.totalRevenue; "
+                    "nulled to avoid scale mix-up",
+                    stock_code, magnitude_ratio,
+                )
+                financial_report["revenue"] = None
         if any(v is not None and v != "" for v in financial_report.values()):
             result.setdefault("earnings", {})["financial_report"] = financial_report
             result["source_chain"].append("earnings.financial_report:yfinance")
@@ -359,18 +415,57 @@ class YfinanceFundamentalAdapter:
                 or _safe_float(info.get("regularMarketPrice"))
                 or _safe_float(info.get("previousClose"))
             )
-            yield_pct: Optional[float] = None
-            if ttm_cash is not None and latest_price not in (None, 0):
-                yield_pct = round(float(ttm_cash) / float(latest_price) * 100.0, 4)
-            elif _safe_float(info.get("trailingAnnualDividendYield")) is not None:
-                yield_pct = _ratio_to_pct(info.get("trailingAnnualDividendYield"))
+            # A5 (D5): when the dividend currency is detected as different
+            # from the trading/price currency (ADR, e.g. SKHY: KRW dividends
+            # / USD price), the yield is NOT computed — no FX conversion.
+            # The raw TTM cash keeps its ACTUAL currency label; the payload
+            # carries currency_mismatch + both currencies and an error is
+            # appended (existing string-error convention).
+            price_currency = str(info.get("currency") or "").upper() or None
+            currency_mismatch = bool(
+                detected_dividend_currency
+                and price_currency
+                and detected_dividend_currency != price_currency
+            )
+            if currency_mismatch:
+                dividend_payload["currency"] = detected_dividend_currency
+                dividend_payload["currency_mismatch"] = True
+                dividend_payload["dividend_currency"] = detected_dividend_currency
+                dividend_payload["price_currency"] = price_currency
+                result["errors"].append(
+                    f"dividends:currency_mismatch:"
+                    f"{detected_dividend_currency}/{price_currency}"
+                )
+                logger.warning(
+                    "[A5] %s dividend currency mismatch: dividends in %s but "
+                    "price in %s; yield not computed",
+                    stock_code, detected_dividend_currency, price_currency,
+                )
             else:
-                raw_yield = _safe_float(info.get("dividendYield"))
-                if raw_yield is not None:
-                    # Pass through as-is; current yfinance already returns percent.
-                    yield_pct = round(raw_yield, 4)
-            if yield_pct is not None:
-                dividend_payload["ttm_dividend_yield_pct"] = yield_pct
+                yield_pct: Optional[float] = None
+                if ttm_cash is not None and latest_price not in (None, 0):
+                    yield_pct = round(float(ttm_cash) / float(latest_price) * 100.0, 4)
+                elif _safe_float(info.get("trailingAnnualDividendYield")) is not None:
+                    yield_pct = _ratio_to_pct(info.get("trailingAnnualDividendYield"))
+                else:
+                    raw_yield = _safe_float(info.get("dividendYield"))
+                    if raw_yield is not None:
+                        # Pass through as-is; current yfinance already returns percent.
+                        yield_pct = round(raw_yield, 4)
+                # A5 (D5): hard cap — a computed/passthrough yield above 20%
+                # is anomalous (ADR mix-ups produce e.g. 10763%); null it.
+                if yield_pct is not None and yield_pct > 20.0:
+                    result["errors"].append(
+                        f"dividends:yield_out_of_range:{yield_pct}"
+                    )
+                    logger.warning(
+                        "[A5] %s dividend yield %.2f%% exceeds 20%% cap; "
+                        "treated as anomalous, not reported",
+                        stock_code, yield_pct,
+                    )
+                    yield_pct = None
+                if yield_pct is not None:
+                    dividend_payload["ttm_dividend_yield_pct"] = yield_pct
             result.setdefault("earnings", {})["dividend"] = dividend_payload
             result["source_chain"].append("earnings.dividend:yfinance")
 

@@ -584,17 +584,17 @@ class LongbridgeFetcher(BaseFetcher):
                     # Legacy fallback is allowed only when the full non-empty
                     # three-piece credential exists; this keeps OAuth-only
                     # failures from being rewritten as API-key failures.
-                    for factory_name in ("from_apikey_env", "from_env"):
-                        factory = getattr(Config, factory_name, None)
-                        if factory is None:
-                            continue
+                    # longbridge 5.x dropped Config.from_env(); from_apikey_env
+                    # is the only env factory. getattr keeps this safe if the
+                    # SDK renames it again.
+                    factory = getattr(Config, "from_apikey_env", None)
+                    if factory is not None:
                         try:
                             lb_config = factory()
-                            logger.info("[Longbridge] Config.%s() succeeded", factory_name)
-                            break
+                            logger.info("[Longbridge] Config.from_apikey_env() succeeded")
                         except Exception as e:
                             logger.debug(
-                                "[Longbridge] Config.%s() failed: %s", factory_name, e
+                                "[Longbridge] Config.from_apikey_env() failed: %s", e
                             )
 
                 if lb_config is None and has_legacy:
@@ -693,37 +693,47 @@ class LongbridgeFetcher(BaseFetcher):
         return float(int(ts))
 
     def _compute_volume_ratio(self, symbol: str, today_volume: int) -> Optional[float]:
-        """Compute volume_ratio = today_volume / avg(recent completed daily volumes).
+        """Compute volume_ratio = last completed daily volume / avg(recent 5 completed daily volumes).
 
-        Uses the most recent daily bar as \"today/incomplete\" reference window: average
-        volume of the next 5 older daily bars. Avoids local `date.today()` matching, which
-        breaks for US symbols when the shell runs in CN timezone.
+        D0-4 root fix (with B1): the numerator is the LAST COMPLETED daily
+        bar's volume (``ordered[0]``), NOT the quote's partial-day cumulative
+        volume — premarket (05:00 ET) the quote volume only covers the
+        partial session, which systematically produced 0.01-0.04 ratios
+        (partial-day volume / full-day average). The completed-bar ratio is
+        ≈1.0 for a normal session and is a real signal.
+
+        The denominator stays the mean of the next 5 older daily bars.
+        Keeps avoiding local `date.today()` matching, which breaks for US
+        symbols when the shell runs in CN timezone.
         """
-        if not today_volume or today_volume <= 0:
-            return None
         ctx = self._get_ctx()
         if ctx is None:
             return None
         try:
             from longbridge.openapi import Period, AdjustType
 
-            # history_candlesticks_by_offset 使用 keyword args 确保跨 SDK 版本兼容:
-            # 0.2.74 (Linux) 与 4.x (Windows/macOS/Python>=3.12) 的
-            # positional 签名存在差异 (0.2.74: forward, time, count; 4.x: forward, count, time)，
-            # keyword args 不受顺序影响。
+            # longbridge 5.x order is (symbol, period, adjust_type, forward,
+            # count, time) — same as 4.x; 0.2.74 used (forward, time, count).
+            # The repo pins longbridge==5.7.0 exactly, so this positional call
+            # matches the pinned SDK. (Keyword args also work in 5.x per the
+            # .pyi and the direct-test evidence; positional is used here for
+            # an unambiguous call against the pinned signature — see #2100.)
             # forward=False → 从 time 起向过去取; time 为基准时间; count 为根数。
             candles = ctx.history_candlesticks_by_offset(
-                symbol=symbol,
-                period=Period.Day,
-                adjust_type=AdjustType.NoAdjust,
-                forward=False,
-                time=datetime.now(),
-                count=6,
+                symbol,
+                Period.Day,
+                AdjustType.NoAdjust,
+                False,
+                6,
+                datetime.now(),
             )
-            if not candles or len(candles) < 2:
+            if not candles or len(candles) < 6:
                 return None
 
             ordered = sorted(candles, key=self._ts_sort_key, reverse=True)
+            last_completed_vol = int(getattr(ordered[0], "volume", 0) or 0)
+            if last_completed_vol <= 0:
+                return None
             past_vols: list = []
             for c in ordered[1:6]:
                 vol = int(getattr(c, "volume", 0) or 0)
@@ -737,7 +747,7 @@ class LongbridgeFetcher(BaseFetcher):
             if avg_vol <= 0:
                 return None
 
-            return round(today_volume / avg_vol, 2)
+            return round(last_completed_vol / avg_vol, 2)
         except Exception as e:
             logger.debug(f"[Longbridge] Failed to compute volume ratio ({symbol}): {e}")
             return None
@@ -837,6 +847,8 @@ class LongbridgeFetcher(BaseFetcher):
             if circulating > 0:
                 circ_mv = round(price * circulating, 2)
 
+        # D0-4: today_volume is no longer the ratio numerator (the last
+        # completed daily bar's volume is); keep the arg for API stability.
         volume_ratio = self._compute_volume_ratio(symbol, volume)
 
         quote = UnifiedRealtimeQuote(
@@ -892,6 +904,9 @@ class LongbridgeFetcher(BaseFetcher):
         end_dt = datetime.strptime(end_date, "%Y-%m-%d").date()
 
         try:
+            # longbridge 5.x order is (symbol, period, adjust_type, start, end),
+            # same as 0.2.74/4.x, so this call is unchanged. The new
+            # trade_sessions parameter defaults to Intraday (per the 5.x .pyi).
             candles = ctx.history_candlesticks_by_date(
                 symbol,
                 Period.Day,

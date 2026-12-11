@@ -286,6 +286,79 @@ def test_daily_bars_uses_base_context_and_keeps_dates_out_of_timestamp() -> None
     assert one_bar.status == ContextFieldStatus.PARTIAL
 
 
+def test_daily_bars_source_label_is_short_mapped_label() -> None:
+    base_context = {
+        "code": "600519",
+        "stock_name": "贵州茅台",
+        "date": "2026-05-24",
+        "today": {"date": "2026-05-24", "close": 1880.0, "data_source": "AlpacaFetcher"},
+        "yesterday": {"date": "2026-05-23", "close": 1860.0, "data_source": "AlpacaFetcher"},
+    }
+    pack = AnalysisContextBuilder.build(_artifacts(base_context=base_context))
+
+    block = pack.blocks["daily_bars"]
+    assert block.source == "Alpaca"
+    assert block.items["today"].source == "Alpaca"
+    assert block.items["yesterday"].source == "Alpaca"
+    assert block.items["date"].source == "Alpaca"
+    # The stored class-name value must pass through untouched.
+    assert base_context["today"] == {
+        "date": "2026-05-24",
+        "close": 1880.0,
+        "data_source": "AlpacaFetcher",
+    }
+
+    realtime = AnalysisContextBuilder.build(
+        _artifacts(
+            base_context={
+                "code": "600519",
+                "stock_name": "贵州茅台",
+                "date": "2026-05-24",
+                "today": {
+                    "date": "2026-05-24",
+                    "close": 1880.0,
+                    "data_source": "realtime:AlpacaFetcher",
+                },
+                "yesterday": {},
+            }
+        )
+    ).blocks["daily_bars"]
+    assert realtime.source == "realtime:Alpaca"
+    assert realtime.items["today"].source == "realtime:Alpaca"
+
+    missing_source = AnalysisContextBuilder.build(
+        _artifacts(
+            base_context={
+                "code": "600519",
+                "stock_name": "贵州茅台",
+                "date": "2026-05-24",
+                "today": {},
+                "yesterday": {},
+            }
+        )
+    ).blocks["daily_bars"]
+    assert missing_source.source == "storage.get_analysis_context"
+
+    missing_data = AnalysisContextBuilder.build(
+        _artifacts(
+            base_context={
+                "code": "600519",
+                "stock_name": "贵州茅台",
+                "date": "2026-05-24",
+                "data_missing": True,
+                "today": {
+                    "date": "2026-05-24",
+                    "close": 1880.0,
+                    "data_source": "AlpacaFetcher",
+                },
+                "yesterday": {},
+            }
+        )
+    ).blocks["daily_bars"]
+    assert missing_data.status == ContextFieldStatus.MISSING
+    assert missing_data.source == "Alpaca"
+
+
 def test_technical_missing_and_realtime_overlay_statuses_are_explicit() -> None:
     missing = AnalysisContextBuilder.build(
         _artifacts(trend_result=None)

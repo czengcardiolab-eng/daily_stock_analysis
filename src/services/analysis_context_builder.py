@@ -155,6 +155,16 @@ def _build_quote_block(artifacts: PipelineAnalysisArtifacts) -> AnalysisContextB
         if fallback_from is None:
             warnings.append(_REALTIME_FALLBACK_WARNING)
 
+    # A8: flag an unusable volume ratio (premarket partial-day Longbridge
+    # quotes produce 0.01-0.04). This only annotates; the hard assertion
+    # cleanup happens deterministically in pipeline Step 7.7.
+    from src.data_completeness import volume_is_unavailable
+
+    q_ratio = quote.get("volume_ratio")
+    q_turnover = quote.get("turnover_rate")
+    if q_ratio is not None and volume_is_unavailable(q_ratio, q_turnover):
+        warnings.append("volume_unavailable_premarket_partial_day")
+
     items = {
         key: AnalysisContextItem(
             status=status,
@@ -177,9 +187,38 @@ def _build_quote_block(artifacts: PipelineAnalysisArtifacts) -> AnalysisContextB
     )
 
 
+def _short_daily_bars_source_label(today: Any) -> str:
+    """Map a stored daily-bars source to a short display label.
+
+    Strips surrounding whitespace and a trailing ``Fetcher`` suffix;
+    prefixes such as ``realtime:`` are preserved. Returns
+    ``"storage.get_analysis_context"`` when ``today`` has no usable
+    ``data_source`` value.
+
+    Mapping happens only here, at the LLM reading boundary: stored
+    ``data_source`` values keep their class-name form because the ASX
+    trust checks in ``pipeline.py:596`` and ``pipeline.py:4008``
+    compare stored values against literal ``"YfinanceFetcher"``
+    (4008 is fail-closed), so normalizing stored values would break
+    them. Do not move this mapping to save time.
+    """
+    if not isinstance(today, Mapping):
+        return "storage.get_analysis_context"
+    label = today.get("data_source")
+    if not isinstance(label, str):
+        return "storage.get_analysis_context"
+    label = label.strip()
+    if not label:
+        return "storage.get_analysis_context"
+    if label.endswith("Fetcher"):
+        label = label[: -len("Fetcher")]
+    return label or "storage.get_analysis_context"
+
+
 def _build_daily_bars_block(artifacts: PipelineAnalysisArtifacts) -> AnalysisContextBlock:
     context = artifacts.base_context or {}
     date_value = context.get("date")
+    daily_source = _short_daily_bars_source_label(context.get("today"))
     metadata = {
         key: value
         for key, value in {
@@ -204,7 +243,7 @@ def _build_daily_bars_block(artifacts: PipelineAnalysisArtifacts) -> AnalysisCon
                     missing_reason="daily_bars_missing",
                 ),
             },
-            source="storage.get_analysis_context",
+            source=daily_source,
             metadata=metadata,
         )
 
@@ -214,14 +253,14 @@ def _build_daily_bars_block(artifacts: PipelineAnalysisArtifacts) -> AnalysisCon
         items[key] = AnalysisContextItem(
             status=ContextFieldStatus.AVAILABLE if value else ContextFieldStatus.MISSING,
             value=value or None,
-            source="storage.get_analysis_context",
+            source=daily_source,
             missing_reason=None if value else f"{key}_missing",
         )
     if date_value:
         items["date"] = AnalysisContextItem(
             status=ContextFieldStatus.AVAILABLE,
             value=date_value,
-            source="storage.get_analysis_context",
+            source=daily_source,
             metadata={"date": date_value},
         )
 
@@ -235,7 +274,7 @@ def _build_daily_bars_block(artifacts: PipelineAnalysisArtifacts) -> AnalysisCon
     return AnalysisContextBlock(
         status=block_status,
         items=items,
-        source="storage.get_analysis_context",
+        source=daily_source,
         metadata=metadata,
     )
 
@@ -779,5 +818,14 @@ def _source_from_chain(source_chain: Any) -> Optional[str]:
         return None
     first = source_chain[0]
     if isinstance(first, dict):
-        return _source_text(first.get("provider") or first.get("source"))
-    return _source_text(first)
+        text = _source_text(first.get("provider") or first.get("source"))
+    else:
+        text = _source_text(first)
+    # P2 residual (CRWD only): normalize the single known spelling drift on the
+    # fundamentals column. Scope is deliberately ONE alias pair — no fuzzy
+    # matching. NOTE FOR qin: confirm root cause against the #22 CRWD pack
+    # snapshot first (unverified here); if the underscore came from the LLM
+    # transcription rather than pack text, this pack-side fix will not apply.
+    if text == "realtime_quote":
+        return "realtimequote"
+    return text

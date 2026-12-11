@@ -1208,9 +1208,19 @@ def fill_price_position_if_needed(
             if _is_value_placeholder(pp.get(k)) and not _is_value_placeholder(computed.get(k)):
                 pp[k] = computed[k]
                 filled = True
+        # A4: support/resistance must ALWAYS be the computed values, never the
+        # model's free-text copy (which frequently equalled the current price).
+        # The 20-day-low fallback in _analyze_support_resistance guarantees a
+        # computed value even in a downtrend, so this cannot blank the field.
+        for sr_key in ("support_level", "resistance_level"):
+            calc = computed.get(sr_key)
+            if not _is_value_placeholder(calc):
+                if pp.get(sr_key) != calc:
+                    pp[sr_key] = calc
+                    filled = True
         if filled:
             dp["price_position"] = pp
-            logger.info("[price_position] Filled placeholder fields from computed data")
+            logger.info("[price_position] Filled/overrode fields from computed data")
     except Exception as e:
         logger.warning("[price_position] Fill failed, skipping: %s", e)
 
@@ -1847,11 +1857,31 @@ def _bound_hold_watch_sentiment_score(
     reason: Optional[str] = None,
     final_action: str = "watch",
 ) -> None:
-    try:
-        score = int(getattr(result, "sentiment_score", 50))
-    except (TypeError, ValueError):
-        score = 50
-    adjusted_score = min(59, max(45, score))
+    # A7/D7: single centralized band definition. hold/watch/avoid/alert ->
+    # [45,59]; buy/sell/add/reduce -> [35,65]. Kept as a module function so
+    # the keyword fallback and every clamp path share one rule; calibration
+    # still records raw vs adjusted for log review.
+    from src.decision_postchecks import SCORE_BANDS, clamp_sentiment_score
+
+    final_action_key = str(final_action or "watch").strip().lower()
+    if final_action_key not in SCORE_BANDS:
+        final_action_key = "watch"
+    adjusted_score, score, _ = clamp_sentiment_score(
+        getattr(result, "sentiment_score", 50), final_action_key)
+    # Preserve the original raw score if an earlier branch already clamped;
+    # the pipeline finalizer applies the same rule and must not double-count.
+    dashboard = getattr(result, "dashboard", None)
+    existing = (
+        dashboard.get("decision_score_calibration")
+        if isinstance(dashboard, dict)
+        else None
+    )
+    if isinstance(existing, dict):
+        try:
+            if int(existing.get("adjusted_score")) == score:
+                score = int(existing.get("raw_score"))
+        except (TypeError, ValueError):
+            pass
     result.sentiment_score = adjusted_score
     _record_decision_score_calibration(
         result,
@@ -2373,6 +2403,63 @@ def populate_decision_action_fields(
     return result
 
 
+_DATA_SOURCES_TECHNICALS_VALUES = ("full", "partial", "missing")
+
+
+def _normalize_data_sources_line(value: str, report_language: str) -> Tuple[str, bool]:
+    """Deterministically normalize a ``data_sources`` line from the LLM.
+
+    Two repairs, applied in the legacy ``_parse_response`` path only:
+
+    * append the insider dimension as ``missing`` when it is absent
+      (conservative: never claim ``finnhub`` without evidence);
+    * replace a technicals value outside ``{full, partial, missing}``
+      with ``partial`` (a non-enum value only shows up when the
+      context pack marks the technical block PARTIAL).
+
+    Returns the normalized line and whether anything changed. Blank
+    input is returned unchanged.
+    """
+    is_zh = str(report_language or "").lower() == "zh"
+    technicals_key = "技术" if is_zh else "technicals"
+    insider_key = "内幕" if is_zh else "insider"
+    insider_missing = "内幕: missing" if is_zh else "insider: missing"
+
+    text = value.strip().rstrip(";；").strip()
+    if not text:
+        return value, False
+    segments = [seg.strip() for seg in re.split(r"[;；]", text)]
+    segments = [seg for seg in segments if seg]
+
+    changed = False
+    normalized: List[str] = []
+    seen_insider = False
+    for segment in segments:
+        key, sep, val = segment.partition(":")
+        if not sep:
+            key, sep, val = segment.partition("：")
+        key_text = key.strip()
+        value_text = val.strip()
+        if key_text.lower() == technicals_key.lower():
+            lowered = value_text.lower()
+            if lowered not in _DATA_SOURCES_TECHNICALS_VALUES:
+                value_text = "partial"
+                changed = True
+            elif value_text != lowered:
+                value_text = lowered
+                changed = True
+            normalized.append(f"{key_text}: {value_text}")
+        elif key_text.lower() == insider_key.lower():
+            seen_insider = True
+            normalized.append(segment)
+        else:
+            normalized.append(segment)
+    if not seen_insider:
+        normalized.append(insider_missing)
+        changed = True
+    return "; ".join(normalized), changed
+
+
 class GeminiAnalyzer:
     """
     Gemini AI 分析器
@@ -2421,7 +2508,7 @@ class GeminiAnalyzer:
         "core_conclusion": {
             "one_sentence": "一句话核心结论（30字以内，直接告诉用户做什么）",
             "signal_type": "🟢买入信号/🟡持有观望/🔴卖出信号/⚠️风险警告",
-            "time_sensitivity": "立即行动/今日内/本周内/不急",
+            "time_sensitivity": "开盘关注/今日内/本周内/不急",
             "position_advice": {
                 "no_position": "空仓者建议：具体操作指引",
                 "has_position": "持仓者建议：具体操作指引"
@@ -2491,7 +2578,7 @@ class GeminiAnalyzer:
         "phase_decision": {
             "phase_context": {"phase": "premarket/intraday/lunch_break/closing_auction/postmarket/non_trading/unknown"},
             "action_window": "盘前计划/盘中跟踪/午间确认/收盘前风控/盘后复盘/非交易日观察",
-            "immediate_action": "立即行动/等待确认/观察/止损止盈预警/禁止追高/无盘中动作",
+            "immediate_action": "开盘关注/等待确认/观察/止损止盈预警/禁止追高/无盘中动作",
             "watch_conditions": ["观察条件1", "观察条件2"],
             "next_check_time": "下一次检查点或市场本地时间",
             "confidence_reason": "置信度理由，说明阶段和数据质量限制",
@@ -2528,7 +2615,14 @@ class GeminiAnalyzer:
     "hot_topics": "相关热点",
 
     "search_performed": true/false,
-    "data_sources": "数据来源说明"
+    "data_sources": "数据来源说明，固定格式：行情: <来源>; 日线: <来源>; 技术: <full|partial|missing>;
+筹码: <来源|missing>; 基本面: <来源>; 新闻: <来源>; 内幕: <finnhub|missing>。
+日线来源取上下文包中日线块的 source 字段，原样转述（值为 Unknown 时按 missing 处理）；
+所有 <来源> 必须原样转述上下文中给出的来源标识（不改写、不省略下划线、不自造词）；
+技术列如实填写：指标完整写 full，缺失或降级写 partial，完全缺失写 missing；
+技术列只能填 full|partial|missing，禁止填入告警词或其它标识；
+7 个维度缺一不可，不得省略任一维度；
+无法确认的维度写 missing",
 }
 ```
 
@@ -2609,7 +2703,7 @@ class GeminiAnalyzer:
         "core_conclusion": {
             "one_sentence": "一句话核心结论（30字以内，直接告诉用户做什么）",
             "signal_type": "🟢买入信号/🟡持有观望/🔴卖出信号/⚠️风险警告",
-            "time_sensitivity": "立即行动/今日内/本周内/不急",
+            "time_sensitivity": "开盘关注/今日内/本周内/不急",
             "position_advice": {
                 "no_position": "空仓者建议：具体操作指引",
                 "has_position": "持仓者建议：具体操作指引"
@@ -2679,7 +2773,7 @@ class GeminiAnalyzer:
         "phase_decision": {
             "phase_context": {"phase": "premarket/intraday/lunch_break/closing_auction/postmarket/non_trading/unknown"},
             "action_window": "盘前计划/盘中跟踪/午间确认/收盘前风控/盘后复盘/非交易日观察",
-            "immediate_action": "立即行动/等待确认/观察/止损止盈预警/禁止追高/无盘中动作",
+            "immediate_action": "开盘关注/等待确认/观察/止损止盈预警/禁止追高/无盘中动作",
             "watch_conditions": ["观察条件1", "观察条件2"],
             "next_check_time": "下一次检查点或市场本地时间",
             "confidence_reason": "置信度理由，说明阶段和数据质量限制",
@@ -2716,7 +2810,14 @@ class GeminiAnalyzer:
     "hot_topics": "相关热点",
 
     "search_performed": true/false,
-    "data_sources": "数据来源说明"
+    "data_sources": "数据来源说明，固定格式：行情: <来源>; 日线: <来源>; 技术: <full|partial|missing>;
+筹码: <来源|missing>; 基本面: <来源>; 新闻: <来源>; 内幕: <finnhub|missing>。
+日线来源取上下文包中日线块的 source 字段，原样转述（值为 Unknown 时按 missing 处理）；
+所有 <来源> 必须原样转述上下文中给出的来源标识（不改写、不省略下划线、不自造词）；
+技术列如实填写：指标完整写 full，缺失或降级写 partial，完全缺失写 missing；
+技术列只能填 full|partial|missing，禁止填入告警词或其它标识；
+7 个维度缺一不可，不得省略任一维度；
+无法确认的维度写 missing",
 }
 ```
 
@@ -2789,7 +2890,7 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
         "core_conclusion": {
             "one_sentence": "One-sentence core conclusion (at most 30 words, tell the user exactly what to do)",
             "signal_type": "🟢Buy Signal/🟡Hold and Watch/🔴Sell Signal/⚠️Risk Warning",
-            "time_sensitivity": "Act now/Today/This week/No rush",
+            "time_sensitivity": "Watch at open/Today/This week/No rush",
             "position_advice": {
                 "no_position": "Advice for those without a position: concrete action",
                 "has_position": "Advice for holders: concrete action"
@@ -2842,7 +2943,7 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
         "phase_decision": {
             "phase_context": {"phase": "premarket/intraday/lunch_break/closing_auction/postmarket/non_trading/unknown"},
             "action_window": "Pre-market plan/Intraday tracking/Midday confirmation/Pre-close risk control/Post-market review/Non-trading-day watch",
-            "immediate_action": "Act now/Wait for confirmation/Watch/Stop-loss or take-profit alert/Do not chase/No intraday action",
+            "immediate_action": "Watch at open/Wait for confirmation/Watch/Stop-loss or take-profit alert/Do not chase/No intraday action",
             "watch_conditions": ["Watch condition 1", "Watch condition 2"],
             "next_check_time": "Next checkpoint or market-local time",
             "confidence_reason": "Reason for the confidence level, including phase and data-quality limits",
@@ -2879,7 +2980,15 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
     "hot_topics": "Related hot topics",
 
     "search_performed": true/false,
-    "data_sources": "Description of data sources"
+    "data_sources": "Description of data sources, fixed format: quotes: <src>; daily bars: <src>;
+technicals: <full|partial|missing>; chips: <src|missing>; fundamentals: <src>;
+news: <src>; insider: <finnhub|missing>. Daily-bars source: use the source field
+of the daily-bars block in the context pack, transcribed verbatim (treat Unknown as
+missing). Transcribe every <src> exactly as given in context (no rewriting, no
+invented names); technicals: full when complete, partial when degraded or
+incomplete, missing when absent; technicals must be one of full|partial|missing,
+never a warning token or any other identifier; all seven dimensions are required,
+none may be omitted; write missing when unconfirmed",
 }
 ```
 """
@@ -4344,6 +4453,14 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
                     requested_temperature,
                     model_list=recovery_model_list,
                 )
+                if generation_config.get("decision_call"):
+                    logger.info(
+                        "[Temperature] path=legacy decision=True model=%s "
+                        "requested=%s effective=%s",
+                        model,
+                        requested_temperature,
+                        call_kwargs.get("temperature", "omitted"),
+                    )
                 route_context = build_provider_cache_route_context(
                     model=model,
                     provider=usage_provider,
@@ -4901,7 +5018,10 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
 
             # 设置生成配置（Anthropic 路由在 _call_litellm_impl 中读取 config.anthropic_max_tokens，其余路由默认 8192）
             generation_config = {
-                "temperature": config.llm_temperature,
+                # A7/D6: decision calls use the low decision temperature to
+                # reduce same-data score swings; non-decision calls keep 0.7.
+                "temperature": getattr(config, "llm_decision_temperature", 0.1),
+                "decision_call": True,
             }
             # Per-stock LLM routing (LLM_MODEL_ROUTES): SPY/QQQ prompts are too
             # large for Groq's free TPM limit, route them to SiliconFlow only.
@@ -5282,23 +5402,44 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
             ttm_cash = dividend_metrics.get("ttm_cash_dividend_per_share", "N/A")
             ttm_count = dividend_metrics.get("ttm_event_count", "N/A")
             report_date = financial_report.get("report_date", "N/A")
+            # A5: currency mismatch marker for the LLM — dividends in a
+            # non-trading currency mean the yield was NOT computed; numbers
+            # must be read in their LABELED currency, never silently as USD.
+            currency_mismatch = bool(dividend_metrics.get("currency_mismatch"))
+            report_currency = (financial_report.get("currency") or "N/A")
+            currency_note = (
+                f"Dividend currency differs from price currency "
+                f"({dividend_metrics.get('dividend_currency') or 'N/A'} vs "
+                f"{dividend_metrics.get('price_currency') or 'N/A'}); "
+                "yield was NOT computed (no FX conversion applied)"
+                if currency_mismatch else ""
+            )
+            currency_note_zh = (
+                f"分红币种与股价币种不一致"
+                f"（{dividend_metrics.get('dividend_currency') or 'N/A'} vs "
+                f"{dividend_metrics.get('price_currency') or 'N/A'}），"
+                "股息率未计算（不做汇率换算）"
+                if currency_mismatch else ""
+            )
             if english:
                 prompt += f"""
 ### Financials and Dividends (value-investing view)
 | Indicator | Value | Note |
 |------|------|------|
 | Latest Report Period | {report_date} | From structured financial report fields |
-| Financial Statement Currency | {financial_report.get('currency') or 'N/A'} | Applies to revenue, profit and operating cash flow; do not relabel as quote currency |
+| Financial Statement Currency | {report_currency} | Applies to revenue, profit and operating cash flow; do not relabel as quote currency |
 | Dividend Currency | {dividend_metrics.get('currency') or 'N/A'} | Separate from financial statement currency |
-| Revenue | {financial_report.get('revenue', 'N/A')} | |
+| Revenue | {financial_report.get('revenue', 'N/A')} | Read in the financial statement currency, NOT as USD |
 | Net Profit Attributable to Parent | {financial_report.get('net_profit_parent', 'N/A')} | |
 | Operating Cash Flow | {financial_report.get('operating_cash_flow', 'N/A')} | |
 | ROE | {financial_report.get('roe', 'N/A')} | |
-| TTM Cash Dividend per Share | {ttm_cash} | Cash dividends only, pre-tax |
+| TTM Cash Dividend per Share | {ttm_cash} | Cash dividends only, pre-tax, in the DIVIDEND currency |
 | TTM Dividend Yield | {ttm_yield} | Formula: TTM cash dividend per share / current price × 100% |
 | TTM Dividend Events | {ttm_count} | |
 
 > If any field above is N/A or missing, state clearly "data unavailable, cannot judge"; never fabricate.
+> Read every number in its LABELED currency; numbers in a non-USD currency are NOT dollars.
+{f"> {currency_note}" if currency_note else ""}
 """
             else:
                 prompt += f"""
@@ -5306,17 +5447,19 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
 | 指标 | 数值 | 说明 |
 |------|------|------|
 | 最近报告期 | {report_date} | 来自结构化财报字段 |
-| 财报币种 | {financial_report.get('currency') or 'N/A'} | 营收、利润、现金流币种；不可随报价币种重标 |
+| 财报币种 | {report_currency} | 营收、利润、现金流币种；不可随报价币种重标 |
 | 分红币种 | {dividend_metrics.get('currency') or 'N/A'} | 与财报币种分别保留 |
-| 营业收入 | {financial_report.get('revenue', 'N/A')} | |
+| 营业收入 | {financial_report.get('revenue', 'N/A')} | 按财报币种理解，非美元数字不得当美元 |
 | 归母净利润 | {financial_report.get('net_profit_parent', 'N/A')} | |
 | 经营现金流 | {financial_report.get('operating_cash_flow', 'N/A')} | |
 | ROE | {financial_report.get('roe', 'N/A')} | |
-| 近12个月每股现金分红 | {ttm_cash} | 仅现金分红、税前口径 |
+| 近12个月每股现金分红 | {ttm_cash} | 仅现金分红、税前口径，按分红币种理解 |
 | TTM 股息率 | {ttm_yield} | 公式：近12个月每股现金分红 / 当前价格 × 100% |
 | TTM 分红事件数 | {ttm_count} | |
 
 > 若上述字段为 N/A 或缺失，请明确写“数据缺失，无法判断”，禁止编造。
+> 所有数字按其标注币种理解；非美元币种的数字不是美元。
+{f"> {currency_note_zh}" if currency_note_zh else ""}
 """
 
         capital_flow_block = (
@@ -6048,7 +6191,7 @@ Output the complete Decision Dashboard in JSON format."""
                 elif f == "dashboard.phase_decision.action_window":
                     lines.append("- dashboard.phase_decision.action_window: phase-aware action window")
                 elif f == "dashboard.phase_decision.immediate_action":
-                    lines.append("- dashboard.phase_decision.immediate_action: act now / wait / watch / no intraday action")
+                    lines.append("- dashboard.phase_decision.immediate_action: watch at open / wait / watch / no intraday action")
                 elif f == "dashboard.phase_decision.watch_conditions":
                     lines.append("- dashboard.phase_decision.watch_conditions: list of watch conditions")
                 elif f == "dashboard.phase_decision.next_check_time":
@@ -6078,7 +6221,7 @@ Output the complete Decision Dashboard in JSON format."""
             elif f == "dashboard.phase_decision.action_window":
                 lines.append("- dashboard.phase_decision.action_window: 阶段化行动窗口")
             elif f == "dashboard.phase_decision.immediate_action":
-                lines.append("- dashboard.phase_decision.immediate_action: 立即行动/等待确认/观察/无盘中动作")
+                lines.append("- dashboard.phase_decision.immediate_action: 开盘关注/等待确认/观察/无盘中动作")
             elif f == "dashboard.phase_decision.watch_conditions":
                 lines.append("- dashboard.phase_decision.watch_conditions: 观察条件数组")
             elif f == "dashboard.phase_decision.next_check_time":
@@ -6270,6 +6413,22 @@ Output the complete Decision Dashboard in JSON format."""
                     exc,
                 )
                 return self._parse_text_response(response_text, code, name)
+
+            # 确定性归一化 data_sources 行：LLM 可能省略内幕维度或把告警词
+            # 填进技术列，提示词约束已连续失效，这里是最后防线。仅当 LLM
+            # 确实返回了该字段时修正；缺失时沿用默认文案。
+            raw_sources = data.get("data_sources")
+            if isinstance(raw_sources, str) and raw_sources.strip():
+                normalized_sources, sources_changed = _normalize_data_sources_line(
+                    raw_sources, report_language
+                )
+                if sources_changed:
+                    logger.warning(
+                        "Normalized data_sources line for %s: %s",
+                        code,
+                        normalized_sources,
+                    )
+                data["data_sources"] = normalized_sources
 
             # 提取 dashboard 数据
             dashboard = data.get('dashboard', None)
@@ -6479,6 +6638,21 @@ Output the complete Decision Dashboard in JSON format."""
             success=False,
             error_message='LLM response is not valid JSON; analysis result will not be persisted',
             report_language=report_language,
+        )
+        # A7/D7: route the keyword-fallback score through the SAME centralized
+        # clamp as every other final score. Per Lam decision (3), a buy/sell
+        # rule score of 65/35 is accepted and stays inside the [35,65] band.
+        from src.decision_postchecks import clamp_sentiment_score
+
+        adjusted, raw, _ = clamp_sentiment_score(result.sentiment_score, decision_type)
+        if adjusted != raw:
+            result.sentiment_score = adjusted
+        _record_decision_score_calibration(
+            result,
+            raw_score=raw,
+            adjusted_score=adjusted,
+            final_action=decision_type,
+            guardrail_reason="unified_band_clamp",
         )
         return populate_decision_action_fields(result, align_with_score=False)
     

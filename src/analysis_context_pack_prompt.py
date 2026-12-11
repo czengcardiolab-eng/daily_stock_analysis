@@ -106,6 +106,30 @@ def normalize_analysis_context_pack_language(report_language: str = "zh") -> str
     return "en" if str(report_language or "").lower() in {"en", "ko"} else "zh"
 
 
+_HUMAN_READABLE_WARNINGS_ZH = {
+    "intraday_realtime_overlay": "日内实时叠加（今日K线含盘中估计值）",
+}
+
+_HUMAN_READABLE_WARNINGS_EN = {
+    "intraday_realtime_overlay": "intraday realtime overlay (today's bar includes intraday estimates)",
+}
+
+
+def _humanize_warning(value: str, *, lang: str) -> str:
+    """Render a snake_case data-quality warning token in human-readable form.
+
+    The raw token must never reach the LLM prompt: the model copies it
+    verbatim into structured fields (e.g. the technicals column of the
+    data_sources line). Unknown tokens pass through unchanged.
+    """
+    mapping = (
+        _HUMAN_READABLE_WARNINGS_EN
+        if normalize_analysis_context_pack_language(lang) == "en"
+        else _HUMAN_READABLE_WARNINGS_ZH
+    )
+    return mapping.get(value, value)
+
+
 def get_analysis_context_pack_block_labels(report_language: str = "zh") -> Dict[str, str]:
     return (
         BLOCK_LABELS_EN
@@ -176,7 +200,9 @@ def _format_zh(payload: Dict[str, Any]) -> str:
         lines.extend(metadata_lines)
     warnings = _list_strings(_nested(payload, "data_quality", "warnings"))
     if warnings:
-        lines.append(f"- 数据质量提醒：{_join_text(warnings, lang='zh')}")
+        lines.append(
+            f"- 数据质量提醒：{_join_text([_humanize_warning(w, lang='zh') for w in warnings], lang='zh')}"
+        )
     lines.extend(_data_limitation_lines(payload, lang="zh"))
     return "\n".join(lines) + "\n"
 
@@ -193,7 +219,9 @@ def _format_en(payload: Dict[str, Any]) -> str:
         lines.extend(metadata_lines)
     warnings = _list_strings(_nested(payload, "data_quality", "warnings"))
     if warnings:
-        lines.append(f"- Data quality notes: {_join_text(warnings, lang='en')}")
+        lines.append(
+            f"- Data quality notes: {_join_text([_humanize_warning(w, lang='en') for w in warnings], lang='en')}"
+        )
     lines.extend(_data_limitation_lines(payload, lang="en"))
     return "\n".join(lines) + "\n"
 
@@ -257,7 +285,7 @@ def _block_lines(payload: Dict[str, Any], *, lang: str) -> List[str]:
         if source:
             parts.append(f"source={source}")
 
-        warnings = _list_strings(block.get("warnings"))
+        warnings = [_humanize_warning(w, lang=lang) for w in _list_strings(block.get("warnings"))]
         if warnings:
             warning_label = "warnings" if lang == "en" else "告警"
             parts.append(f"{warning_label}={_join_text(warnings, lang=lang)}")

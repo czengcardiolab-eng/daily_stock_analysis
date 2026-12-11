@@ -93,7 +93,9 @@ def test_degraded_core_data_caps_high_confidence_buy() -> None:
     )
 
     assert "confidence_capped_core_data_degraded" in adjustments
-    assert result.confidence_level == "中"
+    # A2 gate (score 65 < 70) caps to low and takes precedence over the
+    # older core-degraded medium cap.
+    assert result.confidence_level == "低"
     pd = result.dashboard["phase_decision"]
     assert pd["phase_context"]["phase"] == "intraday"
     assert "quote: stale" in pd["data_limitations"]
@@ -126,7 +128,9 @@ def test_degraded_core_data_caps_high_confidence_hold_advice() -> None:
     )
 
     assert "confidence_capped_core_data_degraded" in adjustments
-    assert result.confidence_level == "中"
+    # A2 gate (score 65 < 70) caps to low and takes precedence over the
+    # older core-degraded medium cap.
+    assert result.confidence_level == "低"
     assert "核心行情" in result.dashboard["phase_decision"]["confidence_reason"]
     assert "quote: stale" in result.dashboard["phase_decision"]["data_limitations"]
 
@@ -174,7 +178,8 @@ def test_premarket_medium_confidence_immediate_action_rewrites_action_only() -> 
 
     assert "non_intraday_action_adjusted" in adjustments
     assert "confidence_capped_non_intraday_action" not in adjustments
-    assert result.confidence_level == "Medium"
+    # A2 gate (score 65 < 70) also caps confidence to low.
+    assert result.confidence_level == "Low"
     assert result.dashboard["phase_decision"]["immediate_action"] == (
         "Wait for intraday confirmation; do not chase."
     )
@@ -320,6 +325,9 @@ def test_guardrail_creates_dashboard_for_agent_compatible_result_object() -> Non
         report_language="zh",
     )
 
-    assert adjustments == []
+    # Overview score 65 < 70: the A2 gate marks the result degraded and
+    # caps confidence to low, even though the dashboard is still created.
+    assert "data_degraded" in adjustments
+    assert result.confidence_level == "低"
     assert result.dashboard["phase_decision"]["phase_context"]["phase"] == "intraday"
     assert result.dashboard["phase_decision"]["watch_conditions"] == []

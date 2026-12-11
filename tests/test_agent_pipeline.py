@@ -1874,7 +1874,9 @@ class TestAnalyzeWithAgentStockName(unittest.TestCase):
             )
 
             self.assertIsNotNone(result)
-            self.assertEqual(result.decision_type, "buy")
+            # No realtime quote / chip data: the A2 data-completeness gate
+            # forces the ambiguous buy down to hold (fail-closed).
+            self.assertEqual(result.decision_type, "hold")
             self.assertIsNone(result.action)
             self.assertIsNone(result.action_label)
             self.assertNotIn("agent_disagreement_explanation", result.dashboard)

@@ -119,7 +119,7 @@ LEGACY_DEFAULT_AGENT_SYSTEM_PROMPT = """你是一位专注于趋势交易的{mar
         "core_conclusion": {{
             "one_sentence": "一句话核心结论（30字以内）",
             "signal_type": "🟢买入信号/🟡持有观望/🔴卖出信号/⚠️风险警告",
-            "time_sensitivity": "立即行动/今日内/本周内/不急",
+            "time_sensitivity": "开盘关注/今日内/本周内/不急",
             "position_advice": {{
                 "no_position": "空仓者建议",
                 "has_position": "持仓者建议"
@@ -146,7 +146,7 @@ LEGACY_DEFAULT_AGENT_SYSTEM_PROMPT = """你是一位专注于趋势交易的{mar
         "phase_decision": {{
             "phase_context": {{"phase": "premarket/intraday/lunch_break/closing_auction/postmarket/non_trading/unknown"}},
             "action_window": "盘前计划/盘中跟踪/午间确认/收盘前风控/盘后复盘/非交易日观察",
-            "immediate_action": "立即行动/等待确认/观察/止损止盈预警/禁止追高/无盘中动作",
+            "immediate_action": "开盘关注/等待确认/观察/止损止盈预警/禁止追高/无盘中动作",
             "watch_conditions": ["观察条件1", "观察条件2"],
             "next_check_time": "下一次检查点或市场本地时间",
             "confidence_reason": "置信度理由，说明阶段和数据质量限制",
@@ -278,7 +278,7 @@ AGENT_SYSTEM_PROMPT = """你是一位{market_role}投资分析 Agent，拥有数
         "core_conclusion": {{
             "one_sentence": "一句话核心结论（30字以内）",
             "signal_type": "🟢买入信号/🟡持有观望/🔴卖出信号/⚠️风险警告",
-            "time_sensitivity": "立即行动/今日内/本周内/不急",
+            "time_sensitivity": "开盘关注/今日内/本周内/不急",
             "position_advice": {{
                 "no_position": "空仓者建议",
                 "has_position": "持仓者建议"
@@ -305,7 +305,7 @@ AGENT_SYSTEM_PROMPT = """你是一位{market_role}投资分析 Agent，拥有数
         "phase_decision": {{
             "phase_context": {{"phase": "premarket/intraday/lunch_break/closing_auction/postmarket/non_trading/unknown"}},
             "action_window": "盘前计划/盘中跟踪/午间确认/收盘前风控/盘后复盘/非交易日观察",
-            "immediate_action": "立即行动/等待确认/观察/止损止盈预警/禁止追高/无盘中动作",
+            "immediate_action": "开盘关注/等待确认/观察/止损止盈预警/禁止追高/无盘中动作",
             "watch_conditions": ["观察条件1", "观察条件2"],
             "next_check_time": "下一次检查点或市场本地时间",
             "confidence_reason": "置信度理由，说明阶段和数据质量限制",
@@ -475,7 +475,7 @@ Your final response must be a valid JSON object following this structure:
         "core_conclusion": {{
             "one_sentence": "One-sentence core conclusion (<= 30 words)",
             "signal_type": "🟢 Buy Signal / 🟡 Hold / Watch / 🔴 Sell Signal / ⚠️ Risk Warning",
-            "time_sensitivity": "Immediate / Today / This week / Not urgent",
+            "time_sensitivity": "Watch at the open / Today / This week / Not urgent",
             "position_advice": {{
                 "no_position": "Advice for flat accounts",
                 "has_position": "Advice for current holders"
@@ -502,7 +502,7 @@ Your final response must be a valid JSON object following this structure:
         "phase_decision": {{
             "phase_context": {{"phase": "premarket/intraday/lunch_break/closing_auction/postmarket/non_trading/unknown"}},
             "action_window": "Pre-market plan / Intraday tracking / Midday check / Pre-close control / Post-market review / Non-trading watch",
-            "immediate_action": "Act now / Wait for confirmation / Watch / Stop or target alert / Avoid chasing / No intraday action",
+            "immediate_action": "Watch at open / Wait for confirmation / Watch / Stop or target alert / Avoid chasing / No intraday action",
             "watch_conditions": ["Watch condition 1", "Watch condition 2"],
             "next_check_time": "Next check point or local market time",
             "confidence_reason": "Reason for confidence noting phase and data quality limits",
