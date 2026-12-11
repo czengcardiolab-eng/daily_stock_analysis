@@ -5503,7 +5503,25 @@ none may be omitted; write missing when unconfirmed",
                 for item in bottom_sectors[:3]
                 if isinstance(item, dict) and str(item.get("name", "")).strip()
             ) or "N/A"
+            # Longbridge US flow carries a session date and tail-30min share;
+            # A-share payloads lack both, so these rows stay absent there.
+            session_date = stock_flow.get("session_date") if isinstance(stock_flow, dict) else None
+            tail_share = stock_flow.get("tail_share") if isinstance(stock_flow, dict) else None
+            tail_share_text = (
+                f"{tail_share:.0%}" if isinstance(tail_share, (int, float)) else None
+            )
             if english:
+                extra_flow_rows = ""
+                if session_date:
+                    extra_flow_rows += (
+                        f"| Flow Session Date | {session_date} (US session) | "
+                        "Previous completed session; not intraday data |\n"
+                    )
+                if tail_share_text is not None:
+                    extra_flow_rows += (
+                        f"| Last-30min Share | {tail_share_text} | "
+                        "Above 50% means the close auction dominated; read with caution |\n"
+                    )
                 prompt += f"""
 ### Main Capital Flow (operation advice filter)
 | Indicator | Value | Decision Meaning |
@@ -5513,10 +5531,21 @@ none may be omitted; write missing when unconfirmed",
 | 10-Day Net Inflow | {stock_flow.get('inflow_10d', 'N/A')} | Used to judge flow persistence |
 | Top Inflow Sectors | {top_sector_text} | Sector flow resonance reference |
 | Top Outflow Sectors | {bottom_sector_text} | Sector risk reference |
-
+{extra_flow_rows}
 > Capital flow is only a filter on price position: never chase near resistance while main capital flows out; near support without a high-volume breakdown, prefer hold-and-watch, range-bound or shakeout-watch judgments.
 """
             else:
+                extra_flow_rows = ""
+                if session_date:
+                    extra_flow_rows += (
+                        f"| 资金流时段 | {session_date} 美股时段 | "
+                        "上一完整交易日数据，非盘中实时 |\n"
+                    )
+                if tail_share_text is not None:
+                    extra_flow_rows += (
+                        f"| 尾盘30分钟占比 | {tail_share_text} | "
+                        "超过50%说明尾盘竞价主导，谨慎解读 |\n"
+                    )
                 prompt += f"""
 ### 主力资金流向（操作建议过滤器）
 | 指标 | 数值 | 决策含义 |
@@ -5526,7 +5555,7 @@ none may be omitted; write missing when unconfirmed",
 | 10日净流入 | {stock_flow.get('inflow_10d', 'N/A')} | 用于判断资金持续性 |
 | 资金流入靠前板块 | {top_sector_text} | 板块资金共振参考 |
 | 资金流出靠前板块 | {bottom_sector_text} | 板块风险参考 |
-
+{extra_flow_rows}
 > 资金流向只能作为价格位置的过滤器：接近压力且主力流出时不得追买；接近支撑且未放量跌破时，优先判断为持有观察、震荡或洗盘观察。
 """
 

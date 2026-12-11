@@ -4632,6 +4632,54 @@ class DataFetcherManager:
                 [{"provider": "fundamental_pipeline", "result": "not_supported", "duration_ms": 0}],
                 ["not supported for this source"],
             )
+        # US capital flow via Longbridge (large/medium/small order net inflow;
+        # premarket calls return the previous US session). Strictly additive
+        # and fail-open like the tw institution block: any error or no-data
+        # keeps the not_supported block above and never interrupts analysis.
+        if market == "us" and result_ctx["capital_flow"].get("status") != "ok" and fetch_timeout > 0:
+            flow_timeout = min(
+                fetch_timeout,
+                max(stage_timeout - (time.time() - start_ts), 0.0),
+            )
+            flow_fetchers = [
+                f for f in self._get_fetchers_snapshot()
+                if callable(getattr(f, "get_capital_flow", None))
+                and "us" in (getattr(f, "capital_flow_markets", None) or set())
+            ]
+            for flow_fetcher in flow_fetchers:
+                if flow_timeout <= 0:
+                    break
+                flow_start = time.time()
+                stock_flow, flow_err, flow_ms = self._run_with_timeout(
+                    lambda f=flow_fetcher: f.get_capital_flow(stock_code),
+                    flow_timeout,
+                    "fundamental_us_capital_flow",
+                    quarantine_key=(flow_fetcher.name, "capital_flow"),
+                )
+                flow_timeout = max(
+                    0.0, flow_timeout - (time.time() - flow_start)
+                )
+                if isinstance(stock_flow, dict) and stock_flow.get("main_net_inflow") is not None:
+                    result_ctx["capital_flow"] = self._build_fundamental_block(
+                        "ok",
+                        {"stock_flow": stock_flow},
+                        [{
+                            "provider": stock_flow.get("source") or flow_fetcher.name,
+                            "result": "ok",
+                            "duration_ms": flow_ms,
+                        }],
+                        [],
+                    )
+                    logger.info(
+                        "[capital flow] %s US capital flow via %s (%dms)",
+                        stock_code, flow_fetcher.name, flow_ms,
+                    )
+                    break
+                if flow_err:
+                    logger.warning(
+                        "[capital flow] %s failed to fetch %s: %s",
+                        flow_fetcher.name, stock_code, flow_err,
+                    )
         result_ctx["dragon_tiger"] = self._build_fundamental_block(
             "not_supported",
             {},

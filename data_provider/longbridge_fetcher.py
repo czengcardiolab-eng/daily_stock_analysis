@@ -417,6 +417,64 @@ def _to_longbridge_symbol(stock_code: str) -> Optional[str]:
     return None
 
 
+def _parse_capital_flow_lines(lines: Any) -> list:
+    """Parse capital_flow lines into sorted (aware datetime, cumulative inflow)."""
+    from datetime import timezone
+
+    parsed = []
+    for line in lines or []:
+        inflow = safe_float(getattr(line, "inflow", None))
+        raw_ts = getattr(line, "timestamp", None)
+        if inflow is None or raw_ts is None:
+            continue
+        if isinstance(raw_ts, datetime):
+            ts = raw_ts if raw_ts.tzinfo else raw_ts.replace(tzinfo=timezone.utc)
+        else:
+            text = str(raw_ts).strip()
+            try:
+                ts = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=timezone.utc)
+        parsed.append((ts, inflow))
+    parsed.sort(key=lambda item: item[0])
+    return parsed
+
+
+def _us_session_date(ts: datetime) -> Optional[str]:
+    """US trading-session date (America/New_York) for an aware timestamp."""
+    try:
+        from zoneinfo import ZoneInfo
+
+        return ts.astimezone(ZoneInfo("America/New_York")).strftime("%Y-%m-%d")
+    except Exception:
+        from datetime import timezone
+
+        return ts.astimezone(timezone(timedelta(hours=-5))).strftime("%Y-%m-%d")
+
+
+def _tail_share(parsed: list, total_net: float) -> Optional[float]:
+    """Share of the day's net inflow that arrived in the last 30 minutes.
+
+    Signed ratio: (cumulative at close - cumulative 30min earlier) /
+    abs(total). None when the total is zero or the series is too short.
+    """
+    if not parsed or not total_net:
+        return None
+    last_ts, last_inflow = parsed[-1]
+    cutoff = last_ts - timedelta(minutes=30)
+    baseline = None
+    for ts, inflow in parsed:
+        if ts <= cutoff:
+            baseline = inflow
+        else:
+            break
+    if baseline is None:
+        return None
+    return (last_inflow - baseline) / abs(total_net)
+
+
 class LongbridgeFetcher(BaseFetcher):
     """
     长桥 OpenAPI 数据源实现
@@ -432,6 +490,9 @@ class LongbridgeFetcher(BaseFetcher):
 
     name = "LongbridgeFetcher"
     priority = int(os.getenv("LONGBRIDGE_PRIORITY", "5"))
+    # US capital flow via capital_distribution / capital_flow (probe-verified
+    # 2026-12-11: premarket calls return the previous US session in full).
+    capital_flow_markets = {"us"}
 
     _CONNECTION_ERRORS = ("client is closed", "context closed", "connection closed")
 
@@ -943,6 +1004,79 @@ class LongbridgeFetcher(BaseFetcher):
             })
 
         return pd.DataFrame(rows)
+
+    def get_capital_flow(self, stock_code: str) -> Optional[Dict[str, Any]]:
+        """Fetch US capital flow (large/medium/small order net inflow).
+
+        Returns a stock_flow dict for the fundamental pipeline, or None on any
+        failure (fail-open: caller keeps the not_supported block). Only US
+        symbols are supported; the distribution snapshot is authoritative and
+        the intraday cumulative series cross-checks the total and supplies the
+        session date plus tail-30min share.
+        """
+        if not _is_us_code(stock_code):
+            return None
+        if not self.is_available_for_request("capital_flow"):
+            return None
+        symbol = _to_longbridge_symbol(stock_code)
+        if symbol is None or not symbol.endswith(".US"):
+            return None
+        ctx = self._get_ctx()
+        if ctx is None:
+            return None
+
+        try:
+            distribution = ctx.capital_distribution(symbol)
+            capital_in = getattr(distribution, "capital_in", None)
+            capital_out = getattr(distribution, "capital_out", None)
+            nets: Dict[str, float] = {}
+            for tier in ("large", "medium", "small"):
+                inflow = safe_float(getattr(capital_in, tier, None))
+                outflow = safe_float(getattr(capital_out, tier, None))
+                if inflow is None or outflow is None:
+                    logger.info(
+                        "[Longbridge] capital_distribution(%s) missing %s tier", symbol, tier
+                    )
+                    return None
+                nets[tier] = inflow - outflow
+            total_net = nets["large"] + nets["medium"] + nets["small"]
+
+            session_date = None
+            tail_share = None
+            try:
+                lines = ctx.capital_flow(symbol) or []
+            except Exception as exc:
+                logger.info("[Longbridge] capital_flow(%s) failed: %s", symbol, exc)
+                if self._is_connection_error(exc):
+                    self._mark_connection_cooldown(exc)
+                lines = []
+            parsed = _parse_capital_flow_lines(lines)
+            if parsed:
+                last_ts, last_inflow = parsed[-1]
+                session_date = _us_session_date(last_ts)
+                tolerance = max(1.0, abs(total_net) * 0.01)
+                if abs(last_inflow - total_net) > tolerance:
+                    logger.warning(
+                        "[Longbridge] capital flow total mismatch for %s: "
+                        "distribution=%.2f series=%.2f; using distribution",
+                        symbol, total_net, last_inflow,
+                    )
+                tail_share = _tail_share(parsed, total_net)
+
+            return {
+                "main_net_inflow": nets["large"],
+                "total_net_inflow": total_net,
+                "medium_net_inflow": nets["medium"],
+                "small_net_inflow": nets["small"],
+                "session_date": session_date,
+                "tail_share": tail_share,
+                "source": "longbridge",
+            }
+        except Exception as exc:
+            logger.info("[Longbridge] get_capital_flow(%s) failed: %s", symbol, exc)
+            if self._is_connection_error(exc):
+                self._mark_connection_cooldown(exc)
+            return None
 
     def _normalize_data(self, df: pd.DataFrame, stock_code: str) -> pd.DataFrame:
         """Normalize column names to standard format."""
