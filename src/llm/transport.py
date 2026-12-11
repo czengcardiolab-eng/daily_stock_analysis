@@ -403,6 +403,14 @@ def _apply_deployment_generation_policy(
         and effective.get("_dsa_requested_temperature") is not None
     ):
         effective["temperature"] = effective["_dsa_requested_temperature"]
+    requested = kwargs.get("_dsa_requested_temperature", kwargs.get("temperature"))
+    if requested is not None or "temperature" in effective:
+        logger.info(
+            "[Temperature] path=transport model=%s requested=%s effective=%s",
+            entry.wire_model,
+            requested,
+            effective.get("temperature", "omitted"),
+        )
     return effective
 
 

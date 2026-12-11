@@ -901,12 +901,25 @@ class LLMToolAdapter:
         )
         if anthropic_max_tokens is not None:
             call_kwargs["max_tokens"] = anthropic_max_tokens
+        requested_temperature = (
+            self._get_temperature(decision=decision)
+            if temperature is None
+            else temperature
+        )
         call_kwargs = apply_litellm_generation_params(
             call_kwargs,
             model,
-            self._get_temperature(decision=decision) if temperature is None else temperature,
+            requested_temperature,
             model_list=recovery_model_list,
         )
+        if decision:
+            logger.info(
+                "[Temperature] path=agent decision=True model=%s "
+                "requested=%s effective=%s",
+                model,
+                requested_temperature,
+                call_kwargs.get("temperature", "omitted"),
+            )
         diagnostics_level = normalize_prompt_cache_diagnostics_level(
             getattr(self._config, "llm_prompt_cache_diagnostics_level", "off")
         )
