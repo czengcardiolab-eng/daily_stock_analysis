@@ -200,12 +200,12 @@
 {% if sniper %}
 **📍 {{ labels.action_points_heading }}**
 
-| {{ labels.action_points_heading }} | {{ labels.current_price_label }} |
+| {{ labels.action_points_heading }} | {{ 'Price (vs current price)' if report_language == 'en' else '가격 (현재가 대비)' if report_language == 'ko' else '价格（相对现价）' }} |
 |---------|------|
-| 🎯 {{ labels.ideal_buy_label }} | {{ clean_sniper(sniper.get('ideal_buy')) }} |
-| 🔵 {{ labels.secondary_buy_label }} | {{ clean_sniper(sniper.get('secondary_buy')) }} |
-| 🛑 {{ labels.stop_loss_label }} | {{ clean_sniper(sniper.get('stop_loss')) }} |
-| 🎊 {{ labels.take_profit_label }} | {{ clean_sniper(sniper.get('take_profit')) }} |
+| 🎯 {{ labels.ideal_buy_label }} | {{ clean_sniper(sniper.get('ideal_buy'), e.current_price) }} |
+| 🔵 {{ labels.secondary_buy_label }} | {{ clean_sniper(sniper.get('secondary_buy'), e.current_price) }} |
+| 🛑 {{ labels.stop_loss_label }} | {{ clean_sniper(sniper.get('stop_loss'), e.current_price) }} |
+| 🎊 {{ labels.take_profit_label }} | {{ clean_sniper(sniper.get('take_profit'), e.current_price) }} |
 {% endif %}
 
 {% set position = battle.get('position_strategy', {}) %}

@@ -62,6 +62,7 @@ from src.schemas.decision_action import (
 )
 from bot.models import BotMessage
 from src.utils.sanitize import sanitize_diagnostic_text
+from src.utils.sniper_points import current_price_from_result, format_sniper_value
 from src.formatters import strip_hidden_markdown_metadata
 from src.utils.data_processing import (
     signal_attribution_has_content,
@@ -1205,6 +1206,15 @@ class NotificationService(
                 return value[len(prefix):]
         return value
 
+    @classmethod
+    def _format_sniper_value(cls, value: Any, current_price: Any = None) -> str:
+        formatted = format_sniper_value(value, current_price)
+        return formatted if formatted is not None else cls._clean_sniper_value(value)
+
+    @staticmethod
+    def _result_current_price(result: Any, dashboard: Any = None) -> Any:
+        return current_price_from_result(result, dashboard)
+
     @staticmethod
     def _phase_decision_list(value: Any) -> List[str]:
         if not isinstance(value, list):
@@ -1637,12 +1647,12 @@ class NotificationService(
                         report_lines.extend([
                             f"**📍 {labels['action_points_heading']}**",
                             "",
-                            f"| {labels['action_points_heading']} | {labels['current_price_label']} |",
+                            f"| {labels['action_points_heading']} | {_nlabel('Price (vs current price)', '价格（相对现价）', '가격 (현재가 대비)')} |",
                             "|---------|------|",
-                            f"| 🎯 {labels['ideal_buy_label']} | {self._clean_sniper_value(sniper.get('ideal_buy', 'N/A'))} |",
-                            f"| 🔵 {labels['secondary_buy_label']} | {self._clean_sniper_value(sniper.get('secondary_buy', 'N/A'))} |",
-                            f"| 🛑 {labels['stop_loss_label']} | {self._clean_sniper_value(sniper.get('stop_loss', 'N/A'))} |",
-                            f"| 🎊 {labels['take_profit_label']} | {self._clean_sniper_value(sniper.get('take_profit', 'N/A'))} |",
+                            f"| 🎯 {labels['ideal_buy_label']} | {self._format_sniper_value(sniper.get('ideal_buy', 'N/A'), self._result_current_price(result, dashboard))} |",
+                            f"| 🔵 {labels['secondary_buy_label']} | {self._format_sniper_value(sniper.get('secondary_buy', 'N/A'), self._result_current_price(result, dashboard))} |",
+                            f"| 🛑 {labels['stop_loss_label']} | {self._format_sniper_value(sniper.get('stop_loss', 'N/A'), self._result_current_price(result, dashboard))} |",
+                            f"| 🎊 {labels['take_profit_label']} | {self._format_sniper_value(sniper.get('take_profit', 'N/A'), self._result_current_price(result, dashboard))} |",
                             "",
                         ])
                     elif getattr(result, 'sniper_points_invalid', False):
@@ -1892,9 +1902,10 @@ class NotificationService(
                 # 狙击点位
                 sniper = self._as_dict(battle.get('sniper_points'))
                 if sniper:
-                    ideal_buy = str(sniper.get('ideal_buy', ''))
-                    stop_loss = str(sniper.get('stop_loss', ''))
-                    take_profit = str(sniper.get('take_profit', ''))
+                    _current = self._result_current_price(result, dashboard)
+                    ideal_buy = self._format_sniper_value(sniper.get('ideal_buy', ''), _current)
+                    stop_loss = self._format_sniper_value(sniper.get('stop_loss', ''), _current)
+                    take_profit = self._format_sniper_value(sniper.get('take_profit', ''), _current)
                     points = []
                     if ideal_buy:
                         points.append(f"🎯{labels['ideal_buy_label']}:{ideal_buy[:15]}")
@@ -2213,10 +2224,20 @@ class NotificationService(
                 f"| {labels['ideal_buy_label']} | {labels['stop_loss_label']} | {labels['take_profit_label']} |",
                 "|------|------|------|",
             ])
-            ideal_buy = sniper.get('ideal_buy', '-')
-            stop_loss = sniper.get('stop_loss', '-')
-            take_profit = sniper.get('take_profit', '-')
+            _current = self._result_current_price(result, dashboard)
+            ideal_buy = self._format_sniper_value(sniper.get('ideal_buy', '-'), _current)
+            stop_loss = self._format_sniper_value(sniper.get('stop_loss', '-'), _current)
+            take_profit = self._format_sniper_value(sniper.get('take_profit', '-'), _current)
             lines.append(f"| {ideal_buy} | {stop_loss} | {take_profit} |")
+            lines.append(
+                "> " + (
+                    "Percentages are relative to the current price."
+                    if report_language == "en"
+                    else "현재가 대비 비율입니다."
+                    if report_language == "ko"
+                    else "百分比为相对现价。"
+                )
+            )
             lines.append("")
 
         # ========== 信号归因分析 ==========
@@ -2335,13 +2356,23 @@ class NotificationService(
         "RMB": "元",
         "CNH": "元",
         "TWD": "新台币",  # 台股 (TWSE/TPEx) 以新台币计价，避免与 A 股「元」(人民币) 混淆
+        "KRW": "韩元",
+        "JPY": "日元",
     }
+
+    @classmethod
+    def _currency_suffix(cls, currency: Optional[str]) -> str:
+        code = str(currency or "").strip().upper()
+        if not code:
+            return "元"
+        # Unknown currencies keep their ISO code; never relabel them as RMB.
+        return cls._CURRENCY_SUFFIX.get(code, code)
 
     @classmethod
     def _format_amount_cn(cls, value: Any, currency: Optional[str] = None) -> str:
         """Format absolute amounts in 亿/万 + currency suffix; returns N/A on non-numeric.
 
-        ``currency`` accepts ``USD``/``HKD``/``CNY``; unknown values fall back to 元.
+        ``currency`` accepts ISO codes; unknown values display the code itself.
         """
         try:
             amount = float(value)
@@ -2351,8 +2382,10 @@ class NotificationService(
             return "N/A"
         sign = "-" if amount < 0 else ""
         abs_amount = abs(amount)
-        suffix = cls._CURRENCY_SUFFIX.get((currency or "").upper(), "元")
+        suffix = cls._currency_suffix(currency)
         # Compare the rounded figure too, so 99_999_999 reads 1.00 亿 rather than 10000.00 万.
+        if abs_amount >= 1e12 or round(abs_amount / 1e8, 2) >= 1e4:
+            return f"{sign}{abs_amount / 1e12:.2f} 万亿{suffix}"
         if abs_amount >= 1e8 or round(abs_amount / 1e4, 2) >= 1e4:
             return f"{sign}{abs_amount / 1e8:.2f} 亿{suffix}"
         if abs_amount >= 1e4 or round(abs_amount) >= 1e4:
@@ -2374,7 +2407,7 @@ class NotificationService(
             return "N/A"
         if amount != amount:  # NaN
             return "N/A"
-        suffix = cls._CURRENCY_SUFFIX.get((currency or "").upper(), "元")
+        suffix = cls._currency_suffix(currency)
         return f"{amount:.4f} {suffix}"
 
     @staticmethod
@@ -2460,7 +2493,7 @@ class NotificationService(
         labels = get_report_labels(report_language)
 
         self._append_financial_summary(lines, blocks, labels)
-        self._append_shareholder_return(lines, blocks, labels)
+        self._append_shareholder_return(lines, blocks, labels, report_language)
         self._append_institutional_flow(lines, blocks, labels)
         self._append_related_boards(lines, blocks, labels)
 
@@ -2510,6 +2543,7 @@ class NotificationService(
         lines: List[str],
         blocks: Dict[str, Any],
         labels: Dict[str, str],
+        report_language: str = "zh",
     ) -> None:
         dividend = blocks.get("dividend") or {}
         report = blocks.get("financial_report") or {}
@@ -2548,6 +2582,33 @@ class NotificationService(
             ),
             "",
         ])
+        dividend_code = str(
+            dividend.get("dividend_currency") or dividend_currency or "N/A"
+        )
+        price_code = str(dividend.get("price_currency") or "N/A")
+        currency_mismatch = bool(dividend.get("currency_mismatch")) or (
+            dividend_code != "N/A"
+            and price_code != "N/A"
+            and dividend_code.upper() != price_code.upper()
+        )
+        if currency_mismatch:
+            if report_language == "en":
+                note = (
+                    f"Dividend currency differs from price currency "
+                    f"({dividend_code} vs {price_code}); yield was NOT "
+                    "computed (no FX conversion applied)."
+                )
+            elif report_language == "ko":
+                note = (
+                    f"배당 통화와 주가 통화가 다릅니다 ({dividend_code} vs "
+                    f"{price_code}); 환율 변환 없이 수익률을 계산하지 않았습니다."
+                )
+            else:
+                note = (
+                    f"分红币种与股价币种不一致（{dividend_code} vs {price_code}），"
+                    "股息率未计算（不做汇率换算）。"
+                )
+            lines.extend([f"> {note}", ""])
 
     @classmethod
     def _format_net_shares(cls, value: Any) -> str:

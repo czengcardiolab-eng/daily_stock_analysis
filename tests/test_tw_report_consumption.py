@@ -45,8 +45,9 @@ class TestTwCurrencyLabel(unittest.TestCase):
         self.assertEqual(NotificationService._format_amount_cn(1e8, "CNY"), "1.00 亿元")
         self.assertIn("美元", NotificationService._format_amount_cn(1e8, "USD"))
         self.assertIn("港元", NotificationService._format_amount_cn(1e8, "HKD"))
-        # unknown currency still falls back to 元 (unchanged behaviour)
-        self.assertIn("元", NotificationService._format_amount_cn(1e8, "ZZZ"))
+        # Unknown currencies display their ISO code, never RMB's 元.
+        self.assertIn("ZZZ", NotificationService._format_amount_cn(1e8, "ZZZ"))
+        self.assertNotIn("亿元", NotificationService._format_amount_cn(1e8, "ZZZ"))
 
     def test_amount_moves_to_next_unit_when_rounding_reaches_it(self):
         self.assertEqual(NotificationService._format_amount_cn(99_999_999, "CNY"), "1.00 亿元")

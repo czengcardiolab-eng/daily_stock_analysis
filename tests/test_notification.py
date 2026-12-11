@@ -1686,7 +1686,7 @@ class TestNotificationServiceReportGeneration(unittest.TestCase):
                 "data": {
                     "financial_report": {
                         "report_date": "2024-09-30",
-                        "revenue": 1_236_000_000_000.0,  # 1.236 万亿 -> 12360.00 亿元
+                        "revenue": 1_236_000_000_000.0,  # 1.236 万亿 -> 1.24 万亿元
                         "net_profit_parent": 60_800_000_000.0,
                         "operating_cash_flow": 72_500_000_000.0,
                         "roe": 22.45,
@@ -1763,7 +1763,7 @@ class TestNotificationServiceReportGeneration(unittest.TestCase):
         # 财务摘要
         self.assertIn("财务摘要", out)
         self.assertIn("2024-09-30", out)
-        self.assertIn("12360.00 亿元", out)
+        self.assertIn("1.24 万亿元", out)
         self.assertIn("22.45%", out)
         self.assertIn("15.23%", out)
         self.assertIn("91.55%", out)
@@ -1923,7 +1923,7 @@ class TestNotificationServiceReportGeneration(unittest.TestCase):
 
         self.assertIn("财务摘要", out)
         self.assertIn("亿美元", out)
-        self.assertNotIn("12360.00 亿元", out)
+        self.assertNotIn("1.24 万亿元", out)
         # Sample expected formatted values
         self.assertIn("1110.00 亿美元", out)
         self.assertIn("141.47%", out)
@@ -2140,7 +2140,7 @@ class TestNotificationServiceReportGeneration(unittest.TestCase):
         out = service.generate_single_stock_report(result)
 
         # Income statement still rendered in CNY (financialCurrency).
-        self.assertIn("10200.00 亿元", out)
+        self.assertIn("1.02 万亿元", out)
         # Dividend per share follows the dividend currency, NOT the financial currency.
         self.assertIn("1.9581 港元", out)
         self.assertNotIn("1.9581 元 ", out)

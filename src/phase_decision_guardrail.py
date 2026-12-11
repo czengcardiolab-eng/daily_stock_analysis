@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from typing import Any, Dict, List, Optional, TYPE_CHECKING
 
@@ -13,6 +14,8 @@ from src.report_language import localize_confidence_level, normalize_report_lang
 if TYPE_CHECKING:
     from src.analyzer import AnalysisResult
 
+
+logger = logging.getLogger(__name__)
 
 INTRADAY_PHASES = {"intraday", "lunch_break", "closing_auction"}
 CONSERVATIVE_ACTION_PHASES = {"premarket", "non_trading", "unknown"}
@@ -113,6 +116,47 @@ def _reason_text(language: str, *, en: str, zh: str, ko: str) -> str:
     return zh
 
 
+def _normalize_structured_wording(
+    result: "AnalysisResult",
+    dashboard: Dict[str, Any],
+    phase_decision: Dict[str, Any],
+) -> bool:
+    """Normalize old display enums in structured fields only.
+
+    Free-text fields are intentionally untouched (user decision 2026-12-11);
+    prompt constraints govern those. This runs regardless of data quality.
+    """
+    changed = False
+
+    def normalize(value: Any, *, enum_field: bool = False) -> Any:
+        nonlocal changed
+        if not isinstance(value, str):
+            return value
+        normalized = value.replace("立即行动", "开盘关注")
+        normalized = normalized.replace("Act now", "Watch at the open")
+        normalized = normalized.replace("act now", "watch at the open")
+        if enum_field and normalized.strip() == "Immediate":
+            normalized = "Watch at the open"
+        if normalized != value:
+            changed = True
+        return normalized
+
+    core = dashboard.get("core_conclusion")
+    if isinstance(core, dict) and "time_sensitivity" in core:
+        core["time_sensitivity"] = normalize(
+            core.get("time_sensitivity"), enum_field=True
+        )
+    if "immediate_action" in phase_decision:
+        phase_decision["immediate_action"] = normalize(
+            phase_decision.get("immediate_action"), enum_field=True
+        )
+    advice = getattr(result, "operation_advice", None)
+    normalized_advice = normalize(advice)
+    if normalized_advice != advice:
+        result.operation_advice = normalized_advice
+    return changed
+
+
 def apply_phase_decision_guardrails(
     result: "AnalysisResult",
     *,
@@ -142,6 +186,8 @@ def apply_phase_decision_guardrails(
     dashboard["phase_decision"] = phase_decision
 
     _ensure_phase_decision_shape(phase_decision)
+    if _normalize_structured_wording(result, dashboard, phase_decision):
+        adjustments.append("structured_wording_normalized")
 
     if phase_summary:
         phase_decision["phase_context"] = _phase_context_from_summary(phase_summary)
@@ -166,6 +212,21 @@ def apply_phase_decision_guardrails(
     degraded, degraded_reasons = compute_data_degradation(overview, daily_bar_count)
     dashboard["data_degraded"] = degraded
     dashboard["data_degraded_reasons"] = degraded_reasons
+    data_quality = overview.get("data_quality") if isinstance(overview, Mapping) else None
+    data_score = (
+        data_quality.get("overall_score")
+        if isinstance(data_quality, Mapping)
+        else None
+    )
+    logger.info(
+        "[B4] data gate decision %s: data_score=%s daily_bar_count=%s "
+        "degraded=%s reasons=%s",
+        getattr(result, "code", "?"),
+        data_score,
+        daily_bar_count,
+        degraded,
+        degraded_reasons,
+    )
     if degraded:
         # B4 reads these flags when rendering the top red banner.
         adjustments.append("data_degraded")
