@@ -155,6 +155,16 @@ def _build_quote_block(artifacts: PipelineAnalysisArtifacts) -> AnalysisContextB
         if fallback_from is None:
             warnings.append(_REALTIME_FALLBACK_WARNING)
 
+    # A8: flag an unusable volume ratio (premarket partial-day Longbridge
+    # quotes produce 0.01-0.04). This only annotates; the hard assertion
+    # cleanup happens deterministically in pipeline Step 7.7.
+    from src.data_completeness import volume_is_unavailable
+
+    q_ratio = quote.get("volume_ratio")
+    q_turnover = quote.get("turnover_rate")
+    if q_ratio is not None and volume_is_unavailable(q_ratio, q_turnover):
+        warnings.append("volume_unavailable_premarket_partial_day")
+
     items = {
         key: AnalysisContextItem(
             status=status,
