@@ -575,6 +575,8 @@ def run_agent_loop(
             messages,
             tool_decls,
             timeout=remaining_timeout,
+            # A7/D6: the agent tool loop produces the final decision.
+            decision=True,
         )
         raise_if_stock_cancelled()
         provider_used = response.provider

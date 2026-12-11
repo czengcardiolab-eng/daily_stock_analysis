@@ -704,6 +704,7 @@ class LLMToolAdapter:
         tools: List[dict],
         provider: Optional[str] = None,
         timeout: Optional[float] = None,
+        decision: bool = False,
     ) -> LLMResponse:
         """Send messages + tool declarations to LLM, return normalized response.
 
@@ -716,7 +717,8 @@ class LLMToolAdapter:
         Returns:
             LLMResponse with either content (final answer) or tool_calls.
         """
-        return self.call_completion(messages, tools=tools, provider=provider, timeout=timeout)
+        return self.call_completion(messages, tools=tools, provider=provider,
+                                    timeout=timeout, decision=decision)
 
     def call_text(
         self,
@@ -746,6 +748,7 @@ class LLMToolAdapter:
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
         timeout: Optional[float] = None,
+        decision: bool = False,
     ) -> LLMResponse:
         """Shared completion path for both tool and text-only calls."""
         config = self._config
@@ -792,6 +795,7 @@ class LLMToolAdapter:
                     temperature=temperature,
                     max_tokens=max_tokens,
                     timeout=remaining_timeout,
+                    decision=decision,
                 )
             except Exception as e:
                 raise_if_stock_cancelled()
@@ -844,6 +848,7 @@ class LLMToolAdapter:
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
         timeout: Optional[float] = None,
+        decision: bool = False,
     ) -> LLMResponse:
         """Call a specific litellm model with OpenAI-format messages and tools."""
         openai_messages = self._convert_messages(messages, target_model=model)
@@ -899,7 +904,7 @@ class LLMToolAdapter:
         call_kwargs = apply_litellm_generation_params(
             call_kwargs,
             model,
-            self._get_temperature() if temperature is None else temperature,
+            self._get_temperature(decision=decision) if temperature is None else temperature,
             model_list=recovery_model_list,
         )
         diagnostics_level = normalize_prompt_cache_diagnostics_level(
@@ -960,8 +965,14 @@ class LLMToolAdapter:
             model_list=recovery_model_list,
         )
 
-    def _get_temperature(self) -> float:
-        """Return the raw configured temperature before per-model normalization."""
+    def _get_temperature(self, decision: bool = False) -> float:
+        """Return raw configured temperature before per-model normalization.
+
+        A7/D6 (Lam 2026-12-10): agent-path DECISION calls use the low decision
+        temperature; non-decision calls keep the global llm_temperature (0.7).
+        """
+        if decision:
+            return float(getattr(self._config, "llm_decision_temperature", 0.1))
         return float(self._config.llm_temperature)
 
     @staticmethod

@@ -1208,9 +1208,19 @@ def fill_price_position_if_needed(
             if _is_value_placeholder(pp.get(k)) and not _is_value_placeholder(computed.get(k)):
                 pp[k] = computed[k]
                 filled = True
+        # A4: support/resistance must ALWAYS be the computed values, never the
+        # model's free-text copy (which frequently equalled the current price).
+        # The 20-day-low fallback in _analyze_support_resistance guarantees a
+        # computed value even in a downtrend, so this cannot blank the field.
+        for sr_key in ("support_level", "resistance_level"):
+            calc = computed.get(sr_key)
+            if not _is_value_placeholder(calc):
+                if pp.get(sr_key) != calc:
+                    pp[sr_key] = calc
+                    filled = True
         if filled:
             dp["price_position"] = pp
-            logger.info("[price_position] Filled placeholder fields from computed data")
+            logger.info("[price_position] Filled/overrode fields from computed data")
     except Exception as e:
         logger.warning("[price_position] Fill failed, skipping: %s", e)
 
@@ -1847,11 +1857,17 @@ def _bound_hold_watch_sentiment_score(
     reason: Optional[str] = None,
     final_action: str = "watch",
 ) -> None:
-    try:
-        score = int(getattr(result, "sentiment_score", 50))
-    except (TypeError, ValueError):
-        score = 50
-    adjusted_score = min(59, max(45, score))
+    # A7/D7: single centralized band definition. hold/watch -> [45,59],
+    # buy/sell -> [35,65]. Kept as a module function so the keyword fallback
+    # and every clamp path share one rule; calibration still records raw vs
+    # adjusted for log review.
+    from src.decision_postchecks import clamp_sentiment_score
+
+    final_action_key = str(final_action or "watch").strip().lower()
+    if final_action_key not in ("buy", "sell", "hold", "watch"):
+        final_action_key = "watch"
+    adjusted_score, score, _ = clamp_sentiment_score(
+        getattr(result, "sentiment_score", 50), final_action_key)
     result.sentiment_score = adjusted_score
     _record_decision_score_calibration(
         result,
@@ -4980,7 +4996,9 @@ none may be omitted; write missing when unconfirmed",
 
             # 设置生成配置（Anthropic 路由在 _call_litellm_impl 中读取 config.anthropic_max_tokens，其余路由默认 8192）
             generation_config = {
-                "temperature": config.llm_temperature,
+                # A7/D6: decision calls use the low decision temperature to
+                # reduce same-data score swings; non-decision calls keep 0.7.
+                "temperature": getattr(config, "llm_decision_temperature", 0.1),
             }
             # Per-stock LLM routing (LLM_MODEL_ROUTES): SPY/QQQ prompts are too
             # large for Groq's free TPM limit, route them to SiliconFlow only.
@@ -6597,6 +6615,21 @@ Output the complete Decision Dashboard in JSON format."""
             success=False,
             error_message='LLM response is not valid JSON; analysis result will not be persisted',
             report_language=report_language,
+        )
+        # A7/D7: route the keyword-fallback score through the SAME centralized
+        # clamp as every other final score. Per Lam decision (3), a buy/sell
+        # rule score of 65/35 is accepted and stays inside the [35,65] band.
+        from src.decision_postchecks import clamp_sentiment_score
+
+        adjusted, raw, _ = clamp_sentiment_score(result.sentiment_score, decision_type)
+        if adjusted != raw:
+            result.sentiment_score = adjusted
+        _record_decision_score_calibration(
+            result,
+            raw_score=raw,
+            adjusted_score=adjusted,
+            final_action=decision_type,
+            guardrail_reason="unified_band_clamp",
         )
         return populate_decision_action_fields(result, align_with_score=False)
     

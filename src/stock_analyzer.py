@@ -480,6 +480,16 @@ class StockTrendAnalyzer:
             if recent_high > price:
                 result.resistance_levels.append(recent_high)
 
+        # A4 fallback: in a downtrend price is below MA20, so None of the MA
+        # support candidates qualify and support_levels would be empty (which
+        # drops the field downstream). Use the 20-day low as a deterministic
+        # lower-band reference. (No report footnote documents this convention;
+        # the support value itself is the computed 20-day low.)
+        if not result.support_levels and len(df) >= 20:
+            recent_low = df['low'].iloc[-20:].min()
+            if recent_low and recent_low > 0:
+                result.support_levels.append(float(recent_low))
+
     def _analyze_macd(self, df: pd.DataFrame, result: TrendAnalysisResult) -> None:
         """
         分析 MACD 指标

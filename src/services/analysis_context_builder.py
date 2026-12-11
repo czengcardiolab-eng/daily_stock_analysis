@@ -818,5 +818,14 @@ def _source_from_chain(source_chain: Any) -> Optional[str]:
         return None
     first = source_chain[0]
     if isinstance(first, dict):
-        return _source_text(first.get("provider") or first.get("source"))
-    return _source_text(first)
+        text = _source_text(first.get("provider") or first.get("source"))
+    else:
+        text = _source_text(first)
+    # P2 residual (CRWD only): normalize the single known spelling drift on the
+    # fundamentals column. Scope is deliberately ONE alias pair — no fuzzy
+    # matching. NOTE FOR qin: confirm root cause against the #22 CRWD pack
+    # snapshot first (unverified here); if the underscore came from the LLM
+    # transcription rather than pack text, this pack-side fix will not apply.
+    if text == "realtime_quote":
+        return "realtimequote"
+    return text
