@@ -1137,6 +1137,13 @@ class StockAnalysisPipeline:
                 market=market or "cn",
             )
             news_result_count: Optional[int] = None
+            # Deterministic 30-day major-event outcome for report rendering.
+            # Default = not searched; the report labels coverage unverified
+            # instead of silently omitting the block.
+            major_events_context: Dict[str, Any] = {
+                "searched": False, "success": False, "provider": None,
+                "items": [],
+            }
             self._emit_progress(46, f"{stock_name}：正在检索新闻与舆情")
             if self.search_service is not None and self.search_service.is_available:
                 logger.info(f"{log_stock_name}({code}) starting multi-dimensional intelligence search...")
@@ -1154,10 +1161,30 @@ class StockAnalysisPipeline:
                 intel_results = self.search_service.search_comprehensive_intel(
                     stock_code=("" if is_index else code),
                     stock_name=stock_name,
-                    max_searches=6
+                    # 7 = all dimensions incl. 30d major_events (CN list
+                    # has 7; at 6 the major-event layer never ran for CN).
+                    max_searches=7
                 )
                 if _is_current_stock_cancelled():
                     return None
+
+                major_resp = (intel_results or {}).get("major_events")
+                if major_resp is not None:
+                    major_events_context = {
+                        "searched": True,
+                        "success": bool(major_resp.success),
+                        "provider": major_resp.provider,
+                        "items": [
+                            {
+                                "title": r.title,
+                                "published_date": r.published_date,
+                                "snippet": r.snippet,
+                                "url": r.url,
+                            }
+                            for r in (major_resp.results or [])
+                            if major_resp.success
+                        ],
+                    }
 
                 # 格式化情报报告
                 if intel_results:
@@ -1330,6 +1357,7 @@ class StockAnalysisPipeline:
                     # 交给展示层区分「未配置渠道」「检索零命中」和「正常命中」。
                     # 该值此前只进了诊断快照，报告层拿不到。
                     result.news_result_count = news_result_count
+                    result.major_events_context = major_events_context
                     # 三路来源逐个登记，不看拼好的 news_context 整段：
                     # format_intel_report() 零命中时仍输出占位文本，整段永远非空，
                     # 拿它判定会把「搜了但一条没拿到」误判成有证据。

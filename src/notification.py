@@ -2492,16 +2492,64 @@ class NotificationService(
         report_language = self._get_report_language(result)
         labels = get_report_labels(report_language)
 
-        self._append_financial_summary(lines, blocks, labels)
+        self._append_financial_summary(lines, blocks, labels, report_language)
         self._append_shareholder_return(lines, blocks, labels, report_language)
         self._append_institutional_flow(lines, blocks, labels)
         self._append_related_boards(lines, blocks, labels)
+        self._append_major_events(lines, result, report_language)
+
+    def _append_major_events(
+        self,
+        lines: List[str],
+        result: AnalysisResult,
+        report_language: str = "zh",
+    ) -> None:
+        """Fixed 30-day major-event block (M&A / short-seller / ratings).
+
+        Rendered from the deterministic search layer, not LLM text: the
+        prompt's news-window compliance rule bars >3-day items from
+        latest_news/risk_alerts, so major events previously reached the
+        prompt but never the report. Empty/unsearched coverage is labelled
+        unverified — 查不到 != 没有.
+        """
+        ctx = getattr(result, "major_events_context", None)
+        if not isinstance(ctx, dict):
+            return
+        items = ctx.get("items") if isinstance(ctx.get("items"), list) else []
+        if report_language == "en":
+            heading = "📌 Major events (last 30 days: M&A / short-seller / ratings)"
+            unverified = ("⚠️ Major-event search returned nothing or was not "
+                          "run; 30-day coverage is unverified and must NOT be "
+                          "read as 'no major events'.")
+        elif report_language == "ko":
+            heading = "📌 최근 30일 주요 이벤트 (M&A/공매도/등급)"
+            unverified = ("⚠️ 주요 이벤트 검색 결과가 없거나 실행되지 않았습니다. "
+                          "30일 커버리지는 미검증이며 '주요 이벤트 없음'으로 "
+                          "해석하면 안 됩니다.")
+        else:
+            heading = "📌 近30天重大事件（并购/做空/评级）"
+            unverified = ("⚠️ 近30天重大事件排查覆盖度未验证（搜索返回0条、"
+                          "失败或未执行），不可视为无重大事件。")
+        lines.extend([f"### {heading}", ""])
+        if items:
+            for item in items[:4]:
+                if not isinstance(item, dict):
+                    continue
+                title = str(item.get("title") or "").strip()
+                if not title:
+                    continue
+                date = str(item.get("published_date") or "").strip()
+                lines.append(f"- {date + ' ' if date else ''}{title}")
+            lines.append("")
+        else:
+            lines.extend([f"> {unverified}", ""])
 
     def _append_financial_summary(
         self,
         lines: List[str],
         blocks: Dict[str, Any],
         labels: Dict[str, str],
+        report_language: str = "zh",
     ) -> None:
         report = blocks.get("financial_report") or {}
         growth = blocks.get("growth") or {}
@@ -2537,6 +2585,32 @@ class NotificationService(
             ),
             "",
         ])
+        # Freshness flags must reach the reader, not just the prompt:
+        # stale/TTM figures rendered without a warning read as latest
+        # quarter (CRWD 2026-12-14: 2026-07-31 row, TTM revenue).
+        period_type = str(report.get("period_type") or "")
+        if (report.get("stale_do_not_use") or report.get("is_stale")
+                or period_type in ("ttm", "ttm_suspected")):
+            age = report.get("report_age_days")
+            age_text = f"，距今{age}天" if isinstance(age, int) else ""
+            if report_language == "en":
+                note = (f"⚠️ Financials may lag the latest filed quarter"
+                        f" (period {cells['report_date']}, period_type="
+                        f"{period_type or 'N/A'}); revenue may be a TTM "
+                        f"aggregate, not a single quarter. Do not use for "
+                        f"valuation scoring.")
+            elif report_language == "ko":
+                note = (f"⚠️ 재무 데이터가 최신 분기보다 뒤처졌을 수 있습니다"
+                        f" (기간 {cells['report_date']}, period_type="
+                        f"{period_type or 'N/A'}). 매출은 단일 분기가 아닌 "
+                        f"TTM 합계일 수 있으며 밸류에이션 채점에 사용하면 "
+                        f"안 됩니다.")
+            else:
+                note = (f"⚠️ 财报可能滞后于最新一季（报告期 "
+                        f"{cells['report_date']}{age_text}，period_type="
+                        f"{period_type or 'N/A'}），营收可能是 TTM 合计而非"
+                        f"单季数字，不得作为估值评分依据。")
+            lines.extend([f"> {note}", ""])
 
     def _append_shareholder_return(
         self,
