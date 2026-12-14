@@ -561,6 +561,19 @@ def finalize_decision_score(result: Any) -> None:
     )
 
 
+# MarketPhase enum (src/core/trading_calendar.py) has exactly seven
+# values: premarket/intraday/lunch_break/closing_auction/postmarket/
+# non_trading/unknown -- there is no separate call/open-auction phase
+# for HK/CN (auction windows fold into premarket/closing_auction).
+# Only these three have a live quote worth fetching.
+_LIVE_QUOTE_PHASES = ("intraday", "closing_auction", "lunch_break")
+
+
+def should_skip_realtime_quote(phase) -> bool:
+    """True when no live quote exists (closed/unknown/missing phase)."""
+    return phase not in _LIVE_QUOTE_PHASES
+
+
 class StockAnalysisPipeline:
     """
     股票分析主流程调度器
@@ -890,15 +903,14 @@ class StockAnalysisPipeline:
             # exists, so the current price is the latest verified daily
             # close. Fetching a realtime quote here only yields a stale
             # Alpaca snapshot labelled expired (2026-12-12 acceptance).
-            premarket_skip_quote = (
-                (market_phase_context_dict or {}).get("phase")
-                not in ("intraday", "closing_auction", "lunch_break")
-            )
+            _phase = (market_phase_context_dict or {}).get("phase")
+            premarket_skip_quote = should_skip_realtime_quote(_phase)
             if premarket_skip_quote and self.config.enable_realtime_quote:
                 logger.info(
-                    f"{stock_name}({code}) premarket run: skipping realtime "
-                    "quote path; current price comes from the latest verified "
-                    "daily close"
+                    "%s(%s) skipping realtime quote (phase=%s%s); current "
+                    "price comes from the latest verified daily close",
+                    stock_name, code, _phase,
+                    ", phase context missing" if _phase is None else "",
                 )
             try:
                 if self.config.enable_realtime_quote and not premarket_skip_quote:

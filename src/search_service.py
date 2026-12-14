@@ -4914,7 +4914,7 @@ class SearchService:
                 },
                 {
                     'name': 'major_events',
-                    'query': f"{stock_name} {stock_code} 并购 收购 做空 评级下调 评级上调 重大事件",
+                    'query': f"{stock_name} {stock_code} 并购 收购 做空 评级下调 评级上调 重大资产重组",
                     'desc': 'major events 30d',
                     'tavily_topic': 'news',
                     'strict_freshness': True,
@@ -4949,10 +4949,10 @@ class SearchService:
             raise_if_stock_cancelled()
             
             request_days = (
-                dim.get('window_days')
-                or (self.ANALYTICAL_INTEL_LOOKBACK_DAYS
-                    if dim['name'] in self.ANALYTICAL_INTEL_DIMENSIONS
-                    else search_days)
+                dim['window_days'] if 'window_days' in dim
+                else (self.ANALYTICAL_INTEL_LOOKBACK_DAYS
+                      if dim['name'] in self.ANALYTICAL_INTEL_DIMENSIONS
+                      else search_days)
             )
 
             # 新闻维度：美股优先走 Alpaca 新闻（免费、按代码取），不消耗 Tavily 额度。
@@ -5005,7 +5005,7 @@ class SearchService:
             if dim['strict_freshness']:
                 filtered_response = self._filter_news_response(
                     response,
-                    search_days=dim.get('window_days') or search_days,
+                    search_days=dim['window_days'] if 'window_days' in dim else search_days,
                     max_results=provider_max_results,
                     deduplicate=False,
                     log_scope=f"{stock_code}:{provider.name}:{dim['name']}",
@@ -5132,6 +5132,12 @@ class SearchService:
                         if r.relevance_reasons:
                             relevance_parts.append(f"依据: {'；'.join(r.relevance_reasons[:3])}")
                         lines.append(f"     关联度: {'; '.join(relevance_parts)}")
+            elif dim_name == 'major_events':
+                # Empty/failed major-event search is NOT evidence of no
+                # events (查不到 != 没有): coverage is unverified.
+                lines.append(
+                    "  ⚠️ 搜索返回0条或失败，近30天重大事件排查覆盖度"
+                    "未验证，不可视为无重大事件")
             else:
                 lines.append("  未找到相关信息")
         

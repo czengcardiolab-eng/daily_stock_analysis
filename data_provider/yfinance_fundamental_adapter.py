@@ -321,8 +321,11 @@ class YfinanceFundamentalAdapter:
                 report_age_days = (datetime.now(timezone.utc).date()
                                    - datetime.fromisoformat(report_date).date()).days
                 is_stale = report_age_days > 150
-            except ValueError:
-                pass
+            except (ValueError, TypeError):
+                # Unparseable report date: freshness unverified, treat as
+                # stale (fail-closed) instead of silently passing.
+                is_stale = True
+                result["errors"].append("financial_report:freshness_unparseable")
         # info.mostRecentQuarter newer than statement period => statement lag.
         most_recent_quarter = _epoch_to_date(info.get("mostRecentQuarter"))
         if most_recent_quarter and report_date and most_recent_quarter > report_date:
@@ -348,16 +351,22 @@ class YfinanceFundamentalAdapter:
         # Net-profit unit check: implied margin vs info.profitMargins (TTM).
         # A ~10x scale error shows up as an order-of-magnitude margin gap.
         profit_margin = _safe_float(info.get("profitMargins"))
-        if (net_profit_latest is not None and revenue_latest
-                and profit_margin not in (None, 0)):
+        if net_profit_latest is not None and revenue_latest:
             implied_margin = net_profit_latest / revenue_latest
-            if implied_margin * profit_margin > 0 and (implied_margin / profit_margin > 5
-                                        or implied_margin / profit_margin < 0.2):
+            # |margin| > 100% is impossible for a real quarter regardless
+            # of sign vs TTM margin (catches unit errors when quarterly
+            # and TTM margins have opposite signs, e.g. seasonal names).
+            unit_suspected = abs(implied_margin) > 1.0 or (
+                profit_margin not in (None, 0)
+                and implied_margin * profit_margin > 0
+                and (implied_margin / profit_margin > 5
+                     or implied_margin / profit_margin < 0.2))
+            if unit_suspected:
                 result["errors"].append(
                     f"financial_report:net_profit_unit_suspected:"
-                    f"implied_margin={implied_margin:.4f},info_margin={profit_margin:.4f}")
+                    f"implied_margin={implied_margin:.4f},info_margin={profit_margin}")
                 logger.warning("[fundamental] %s net profit unit suspected "
-                               "(implied margin %.4f vs info %.4f); nulled",
+                               "(implied margin %.4f vs info %s); nulled",
                                stock_code, implied_margin, profit_margin)
                 net_profit_latest = None
 
@@ -365,6 +374,9 @@ class YfinanceFundamentalAdapter:
             "report_date": report_date,
             "report_age_days": report_age_days,
             "is_stale": is_stale,
+            # Hard flag for guardrail/clamp consumers: stale or
+            # TTM-suspected figures must not drive valuation scoring.
+            "stale_do_not_use": bool(is_stale or period_type == "ttm_suspected"),
             "period_type": period_type,
             "revenue": revenue_latest,
             "net_profit_parent": net_profit_latest,
@@ -395,7 +407,7 @@ class YfinanceFundamentalAdapter:
                     stock_code, magnitude_ratio,
                 )
                 financial_report["revenue"] = None
-        if any(financial_report.get(k) is not None
+        if any(financial_report.get(k) not in (None, "")
                for k in ("report_date", "revenue", "net_profit_parent",
                          "operating_cash_flow")):
             result.setdefault("earnings", {})["financial_report"] = financial_report

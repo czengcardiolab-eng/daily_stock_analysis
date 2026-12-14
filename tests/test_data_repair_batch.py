@@ -113,5 +113,74 @@ class TestMajorEventsDimension(unittest.TestCase):
         self.assertIn("acquisition merger short seller", src)
 
 
+class TestReviewFixes(unittest.TestCase):
+    def _recent(self):
+        return (datetime.now(timezone.utc) - timedelta(days=40)).date().isoformat()
+
+    def test_statement_lag_flagged(self):  # M4
+        recent = self._recent()
+        mrq = int((datetime.now(timezone.utc) - timedelta(days=10)).timestamp())
+        result = _bundle(
+            {"financialCurrency": "USD", "currency": "USD",
+             "totalRevenue": 4.0e9, "profitMargins": 0.02,
+             "mostRecentQuarter": mrq},
+            _income(recent, 1.0e9, 2.0e7))
+        report = result["earnings"]["financial_report"]
+        self.assertTrue(report["is_stale"])
+        self.assertTrue(report["stale_do_not_use"])  # M1
+        self.assertTrue(any("statement_lag" in e for e in result["errors"]))
+
+    def test_opposite_sign_unit_error_nulled(self):  # M3
+        result = _bundle(
+            {"financialCurrency": "USD", "currency": "USD",
+             "totalRevenue": 4.0e9, "profitMargins": -0.02},
+            _income(self._recent(), 1.0e9, 2.0e9))  # implied margin 200%
+        self.assertIsNone(
+            result["earnings"]["financial_report"]["net_profit_parent"])
+
+    def test_revenue_unit_too_small_nulled_by_magnitude(self):  # L5
+        result = _bundle(
+            {"financialCurrency": "USD", "currency": "USD",
+             "totalRevenue": 4.0e9, "profitMargins": 0.02},
+            _income(self._recent(), 1.0e7, 2.0e5))  # 100x too small
+        self.assertIsNone(result["earnings"]["financial_report"]["revenue"])
+
+    def test_healthy_not_stale_do_not_use(self):  # M1
+        result = _bundle(
+            {"financialCurrency": "USD", "currency": "USD",
+             "totalRevenue": 4.0e9, "profitMargins": 0.02},
+            _income(self._recent(), 1.0e9, 2.0e7))
+        self.assertFalse(
+            result["earnings"]["financial_report"]["stale_do_not_use"])
+
+    def test_quote_skip_phases(self):  # H2
+        from src.core.pipeline import should_skip_realtime_quote
+        for phase in (None, "premarket", "postmarket", "non_trading",
+                      "unknown", ""):
+            self.assertTrue(should_skip_realtime_quote(phase), phase)
+        for phase in ("intraday", "closing_auction", "lunch_break"):
+            self.assertFalse(should_skip_realtime_quote(phase), phase)
+
+    def test_major_events_empty_not_cleared(self):  # H3
+        from src.search_service import SearchService, SearchResponse
+        svc = SearchService.__new__(SearchService)
+        resp = SearchResponse(query="q", provider="tavily",
+                              success=True, results=[])
+        text = svc.format_intel_report({"major_events": resp}, "CRWD")
+        self.assertIn("覆盖度", text)
+        self.assertIn("不可视为无重大事件", text)
+
+    def test_volume_unknown_status_and_extreme_ratio(self):  # M2/L1
+        from src.stock_analyzer import (
+            StockTrendAnalyzer, TrendAnalysisResult, VolumeStatus)
+        for last in (20_000, 20_000_000):  # 0.02x and 20x
+            df = pd.DataFrame({"close": [100.0] * 6,
+                               "volume": [1_000_000] * 5 + [last]})
+            result = TrendAnalysisResult(code="TEST")
+            StockTrendAnalyzer()._analyze_volume(df, result)
+            self.assertEqual(result.volume_ratio_5d, 0.0)
+            self.assertEqual(result.volume_status, VolumeStatus.UNKNOWN)
+
+
 if __name__ == "__main__":
     unittest.main()

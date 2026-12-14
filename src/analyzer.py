@@ -5426,7 +5426,7 @@ none may be omitted; write missing when unconfirmed",
 ### Financials and Dividends (value-investing view)
 | Indicator | Value | Note |
 |------|------|------|
-| Latest Report Period | {report_date} | period_type={financial_report.get('period_type', 'N/A')}; stale={financial_report.get('is_stale', 'N/A')} (age_days={financial_report.get('report_age_days', 'N/A')}); if stale, say financials lag the latest quarter; if period_type is ttm/ttm_suspected, revenue is NOT a single quarter |
+| Latest Report Period | {report_date} | period_type={financial_report.get('period_type', 'N/A')}; stale={financial_report.get('is_stale', 'N/A')} (age_days={financial_report.get('report_age_days', 'N/A')}); if stale, say financials lag the latest quarter; if period_type is ttm/ttm_suspected, revenue is NOT a single quarter; stale_do_not_use=true means financials must not drive valuation scoring |
 | Financial Statement Currency | {report_currency} | Applies to revenue, profit and operating cash flow; do not relabel as quote currency |
 | Dividend Currency | {dividend_metrics.get('currency') or 'N/A'} | Separate from financial statement currency |
 | Revenue | {financial_report.get('revenue', 'N/A')} | Read in the financial statement currency, NOT as USD |
@@ -5446,7 +5446,7 @@ none may be omitted; write missing when unconfirmed",
 ### 财报与分红（价值投资口径）
 | 指标 | 数值 | 说明 |
 |------|------|------|
-| 最近报告期 | {report_date} | period_type={financial_report.get('period_type', 'N/A')}；stale={financial_report.get('is_stale', 'N/A')}（age_days={financial_report.get('report_age_days', 'N/A')}）；stale 时须明说财报滞后于最新一季；period_type 为 ttm/ttm_suspected 时营收不是单季数字 |
+| 最近报告期 | {report_date} | period_type={financial_report.get('period_type', 'N/A')}；stale={financial_report.get('is_stale', 'N/A')}（age_days={financial_report.get('report_age_days', 'N/A')}）；stale 时须明说财报滞后于最新一季；period_type 为 ttm/ttm_suspected 时营收不是单季数字；stale_do_not_use=true 时财报不得作为估值评分依据 |
 | 财报币种 | {report_currency} | 营收、利润、现金流币种；不可随报价币种重标 |
 | 分红币种 | {dividend_metrics.get('currency') or 'N/A'} | 与财报币种分别保留 |
 | 营业收入 | {financial_report.get('revenue', 'N/A')} | 按财报币种理解，非美元数字不得当美元 |
