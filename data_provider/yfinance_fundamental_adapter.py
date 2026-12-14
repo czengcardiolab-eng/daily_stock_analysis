@@ -286,8 +286,10 @@ class YfinanceFundamentalAdapter:
 
         # Fallback to TTM aggregates from .info when quarterly statements are
         # unavailable — still produces a non-empty row.
+        revenue_from_ttm_fallback = False
         if revenue_latest is None:
             revenue_latest = _safe_float(info.get("totalRevenue"))
+            revenue_from_ttm_fallback = revenue_latest is not None
         if operating_cash_flow_latest is None:
             operating_cash_flow_latest = _safe_float(info.get("operatingCashflow"))
         if net_profit_latest is None and revenue_latest is not None:
@@ -308,8 +310,62 @@ class YfinanceFundamentalAdapter:
         if any(v is not None for v in growth_payload.values()):
             result["growth"] = growth_payload
 
+        # --- Freshness + unit validation (2026-12-14 repair batch) ---
+        # A quarterly period-end older than 150 days means at least one newer
+        # quarter should have been filed (45-day filing deadline + quarter);
+        # flag it instead of silently presenting stale financials as latest.
+        report_age_days = None
+        is_stale = False
+        if report_date:
+            try:
+                report_age_days = (datetime.now(timezone.utc).date()
+                                   - datetime.fromisoformat(report_date).date()).days
+                is_stale = report_age_days > 150
+            except ValueError:
+                pass
+        # info.mostRecentQuarter newer than statement period => statement lag.
+        most_recent_quarter = _epoch_to_date(info.get("mostRecentQuarter"))
+        if most_recent_quarter and report_date and most_recent_quarter > report_date:
+            is_stale = True
+            result["errors"].append(
+                f"financial_report:statement_lag:{report_date}<{most_recent_quarter}")
+        if is_stale:
+            result["errors"].append(f"financial_report:stale:age_days={report_age_days}")
+            logger.warning("[fundamental] %s financial report stale: report_date=%s age=%s",
+                           stock_code, report_date, report_age_days)
+        # TTM masquerading as a single quarter: quarterly revenue is ~1/4 of
+        # TTM totalRevenue; >60% of TTM cannot be one quarter.
+        period_type = "ttm" if revenue_from_ttm_fallback else "quarterly"
+        info_total_revenue_early = _safe_float(info.get("totalRevenue"))
+        if (not revenue_from_ttm_fallback and revenue_latest is not None
+                and info_total_revenue_early and info_total_revenue_early > 0
+                and revenue_latest > 0.6 * info_total_revenue_early):
+            period_type = "ttm_suspected"
+            result["errors"].append("financial_report:revenue_ttm_suspected")
+            logger.warning("[fundamental] %s revenue %.4g is >60%% of TTM %.4g; "
+                           "labelled ttm_suspected, not a single quarter",
+                           stock_code, revenue_latest, info_total_revenue_early)
+        # Net-profit unit check: implied margin vs info.profitMargins (TTM).
+        # A ~10x scale error shows up as an order-of-magnitude margin gap.
+        profit_margin = _safe_float(info.get("profitMargins"))
+        if (net_profit_latest is not None and revenue_latest
+                and profit_margin not in (None, 0)):
+            implied_margin = net_profit_latest / revenue_latest
+            if implied_margin * profit_margin > 0 and (implied_margin / profit_margin > 5
+                                        or implied_margin / profit_margin < 0.2):
+                result["errors"].append(
+                    f"financial_report:net_profit_unit_suspected:"
+                    f"implied_margin={implied_margin:.4f},info_margin={profit_margin:.4f}")
+                logger.warning("[fundamental] %s net profit unit suspected "
+                               "(implied margin %.4f vs info %.4f); nulled",
+                               stock_code, implied_margin, profit_margin)
+                net_profit_latest = None
+
         financial_report = {
             "report_date": report_date,
+            "report_age_days": report_age_days,
+            "is_stale": is_stale,
+            "period_type": period_type,
             "revenue": revenue_latest,
             "net_profit_parent": net_profit_latest,
             "operating_cash_flow": operating_cash_flow_latest,
@@ -339,7 +395,9 @@ class YfinanceFundamentalAdapter:
                     stock_code, magnitude_ratio,
                 )
                 financial_report["revenue"] = None
-        if any(v is not None and v != "" for v in financial_report.values()):
+        if any(financial_report.get(k) is not None
+               for k in ("report_date", "revenue", "net_profit_parent",
+                         "operating_cash_flow")):
             result.setdefault("earnings", {})["financial_report"] = financial_report
             result["source_chain"].append("earnings.financial_report:yfinance")
 

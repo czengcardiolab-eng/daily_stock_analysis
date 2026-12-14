@@ -886,8 +886,13 @@ class StockAnalysisPipeline:
             # snapshot API call is made at all. get_realtime_quote itself is
             # preserved for other paths.
             realtime_quote = None
+            # Market closed (pre/post/non-trading/unknown): no live quote
+            # exists, so the current price is the latest verified daily
+            # close. Fetching a realtime quote here only yields a stale
+            # Alpaca snapshot labelled expired (2026-12-12 acceptance).
             premarket_skip_quote = (
-                (market_phase_context_dict or {}).get("phase") == "premarket"
+                (market_phase_context_dict or {}).get("phase")
+                not in ("intraday", "closing_auction", "lunch_break")
             )
             if premarket_skip_quote and self.config.enable_realtime_quote:
                 logger.info(
@@ -1137,7 +1142,7 @@ class StockAnalysisPipeline:
                 intel_results = self.search_service.search_comprehensive_intel(
                     stock_code=("" if is_index else code),
                     stock_name=stock_name,
-                    max_searches=5
+                    max_searches=6
                 )
                 if _is_current_stock_cancelled():
                     return None
