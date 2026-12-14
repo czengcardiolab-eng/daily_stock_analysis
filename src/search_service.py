@@ -4841,6 +4841,20 @@ class SearchService:
                     'tavily_topic': None,
                     'strict_freshness': False,
                 },
+                {
+                    # 30-day major-event layer: M&A / short-seller / rating
+                    # actions fall outside the 3-day news window but still
+                    # drive the thesis (e.g. CRWD-Zscaler, Burry short).
+                    # Last in the list so existing dimension order/count
+                    # contracts at max_searches<=5 are unchanged; pipeline
+                    # passes max_searches=6 to include it.
+                    'name': 'major_events',
+                    'query': f"{effective_name} {stock_code} acquisition merger short seller downgrade upgrade rating",
+                    'desc': 'major events 30d',
+                    'tavily_topic': 'news',
+                    'strict_freshness': True,
+                    'window_days': 30,
+                },
             ]
         else:
             search_dimensions = [
@@ -4898,6 +4912,14 @@ class SearchService:
                     'tavily_topic': None,
                     'strict_freshness': False,
                 },
+                {
+                    'name': 'major_events',
+                    'query': f"{stock_name} {stock_code} 并购 收购 做空 评级下调 评级上调 重大资产重组",
+                    'desc': 'major events 30d',
+                    'tavily_topic': 'news',
+                    'strict_freshness': True,
+                    'window_days': 30,
+                },
             ]
         
         search_days = self._effective_news_window_days()
@@ -4927,9 +4949,10 @@ class SearchService:
             raise_if_stock_cancelled()
             
             request_days = (
-                self.ANALYTICAL_INTEL_LOOKBACK_DAYS
-                if dim['name'] in self.ANALYTICAL_INTEL_DIMENSIONS
-                else search_days
+                dim['window_days'] if 'window_days' in dim
+                else (self.ANALYTICAL_INTEL_LOOKBACK_DAYS
+                      if dim['name'] in self.ANALYTICAL_INTEL_DIMENSIONS
+                      else search_days)
             )
 
             # 新闻维度：美股优先走 Alpaca 新闻（免费、按代码取），不消耗 Tavily 额度。
@@ -4982,7 +5005,7 @@ class SearchService:
             if dim['strict_freshness']:
                 filtered_response = self._filter_news_response(
                     response,
-                    search_days=search_days,
+                    search_days=dim['window_days'] if 'window_days' in dim else search_days,
                     max_results=provider_max_results,
                     deduplicate=False,
                     log_scope=f"{stock_code}:{provider.name}:{dim['name']}",
@@ -5054,10 +5077,11 @@ class SearchService:
         lines = [f"【{stock_name} 情报搜索结果】"]
         
         # 维度展示顺序
-        display_order = ['latest_news', 'announcements', 'market_analysis', 'risk_check', 'earnings', 'industry']
+        display_order = ['latest_news', 'major_events', 'announcements', 'market_analysis', 'risk_check', 'earnings', 'industry']
 
         dim_labels = {
             'latest_news': '📰 最新消息',
+            'major_events': '📌 近30天重大事件（并购/做空/评级）',
             'announcements': '📋 公司公告',
             'market_analysis': '📈 机构分析',
             'risk_check': '⚠️ 风险排查',
@@ -5108,6 +5132,12 @@ class SearchService:
                         if r.relevance_reasons:
                             relevance_parts.append(f"依据: {'；'.join(r.relevance_reasons[:3])}")
                         lines.append(f"     关联度: {'; '.join(relevance_parts)}")
+            elif dim_name == 'major_events':
+                # Empty/failed major-event search is NOT evidence of no
+                # events (查不到 != 没有): coverage is unverified.
+                lines.append(
+                    "  ⚠️ 搜索返回0条或失败，近30天重大事件排查覆盖度"
+                    "未验证，不可视为无重大事件")
             else:
                 lines.append("  未找到相关信息")
         

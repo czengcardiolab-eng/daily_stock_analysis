@@ -49,6 +49,7 @@ class VolumeStatus(Enum):
     SHRINK_VOLUME_UP = "缩量上涨"      # 无量上涨
     SHRINK_VOLUME_DOWN = "缩量回调"    # 缩量回调（好）
     NORMAL = "量能正常"
+    UNKNOWN = "量能不可用"
 
 
 class BuySignal(Enum):
@@ -422,7 +423,19 @@ class StockTrendAnalyzer:
         vol_5d_avg = df['volume'].iloc[-6:-1].mean()
         
         if vol_5d_avg > 0:
-            result.volume_ratio_5d = float(latest['volume']) / vol_5d_avg
+            ratio = float(latest['volume']) / vol_5d_avg
+            # Magnitude validation: a completed daily bar cannot be <5% or
+            # >10x the 5-day average in normal data; such values are
+            # partial-day volume or unit errors (0.01-0.04 premarket
+            # artifacts). Mark unavailable (0.0) instead of asserting
+            # shrink/heavy volume from a broken ratio.
+            if 0.05 <= ratio <= 10.0:
+                result.volume_ratio_5d = ratio
+            else:
+                result.volume_ratio_5d = 0.0
+                result.volume_status = VolumeStatus.UNKNOWN
+                result.volume_trend = "量比量级异常（疑部分日成交量/单位错误），量能不可用"
+                return
         
         # 判断价格变化
         prev_close = df.iloc[-2]['close']
