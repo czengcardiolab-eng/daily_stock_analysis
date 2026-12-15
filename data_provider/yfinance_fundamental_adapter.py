@@ -311,16 +311,20 @@ class YfinanceFundamentalAdapter:
             result["growth"] = growth_payload
 
         # --- Freshness + unit validation (2026-12-14 repair batch) ---
-        # A quarterly period-end older than 150 days means at least one newer
-        # quarter should have been filed (45-day filing deadline + quarter);
-        # flag it instead of silently presenting stale financials as latest.
+        # A quarterly period-end older than 120 days means the NEXT quarter
+        # ended ~29+ days ago and most filers have reported it (large
+        # accelerated filers: 40-day deadline, typically report in 25-35
+        # days). The original 150-day threshold missed CRWD on 2026-12-14:
+        # period 2026-07-31 was 136 days old while Q3 (ended 2026-10-31)
+        # had been filed on 2026-11-23. 120d may flag a slow filer a few
+        # days early; that only adds a warning label, never hides data.
         report_age_days = None
         is_stale = False
         if report_date:
             try:
                 report_age_days = (datetime.now(timezone.utc).date()
                                    - datetime.fromisoformat(report_date).date()).days
-                is_stale = report_age_days > 150
+                is_stale = report_age_days > 120
             except (ValueError, TypeError):
                 # Unparseable report date: freshness unverified, treat as
                 # stale (fail-closed) instead of silently passing.
@@ -332,6 +336,30 @@ class YfinanceFundamentalAdapter:
             is_stale = True
             result["errors"].append(
                 f"financial_report:statement_lag:{report_date}<{most_recent_quarter}")
+        # A past earnings announcement well after this period-end means a
+        # newer quarter was reported but the statement fetch lagged (info
+        # mostRecentQuarter can itself be stale, as with CRWD). The current
+        # period's own earnings land ~25-45 days after period-end, so only
+        # announcements >60 days after period-end count. Future timestamps
+        # (next scheduled earnings) are ignored.
+        if report_date:
+            today_iso = datetime.now(timezone.utc).date().isoformat()
+            for key in ("earningsTimestampStart", "earningsTimestamp",
+                        "earningsTimestampEnd"):
+                earnings_date = _epoch_to_date(info.get(key))
+                if not earnings_date or earnings_date > today_iso:
+                    continue
+                try:
+                    gap_days = (datetime.fromisoformat(earnings_date).date()
+                                - datetime.fromisoformat(report_date).date()).days
+                except (ValueError, TypeError):
+                    continue
+                if gap_days > 60:
+                    is_stale = True
+                    result["errors"].append(
+                        f"financial_report:earnings_after_period:"
+                        f"{report_date}<{earnings_date}")
+                    break
         if is_stale:
             result["errors"].append(f"financial_report:stale:age_days={report_age_days}")
             logger.warning("[fundamental] %s financial report stale: report_date=%s age=%s",
@@ -374,9 +402,14 @@ class YfinanceFundamentalAdapter:
             "report_date": report_date,
             "report_age_days": report_age_days,
             "is_stale": is_stale,
-            # Hard flag for guardrail/clamp consumers: stale or
-            # TTM-suspected figures must not drive valuation scoring.
-            "stale_do_not_use": bool(is_stale or period_type == "ttm_suspected"),
+            "most_recent_quarter": most_recent_quarter,
+            # Hard flag for guardrail/clamp consumers: stale, TTM-suspected
+            # or TTM-fallback figures must not drive valuation scoring.
+            # period_type="ttm" (quarterly revenue missing, info.totalRevenue
+            # substituted) was previously excluded, so CRWD's 57.45B TTM
+            # revenue sat on a 2026-07-31 row with no flag at all.
+            "stale_do_not_use": bool(
+                is_stale or period_type in ("ttm", "ttm_suspected")),
             "period_type": period_type,
             "revenue": revenue_latest,
             "net_profit_parent": net_profit_latest,

@@ -2253,6 +2253,9 @@ class AnalysisResult:
     # ========== 基本面上下文（仅运行时，用于通知拼装；不持久化到 to_dict）==========
     fundamental_context: Optional[Dict[str, Any]] = None
     market_structure_context: Optional[Dict[str, Any]] = None
+    # 30-day major-event search outcome (runtime only, for report rendering;
+    # deterministic layer, not LLM text). None = legacy/unknown.
+    major_events_context: Optional[Dict[str, Any]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         """转换为字典"""
@@ -6033,7 +6036,7 @@ If the stock name shown above is "Stock {code}" or incorrect, **state the correc
 - **Position-specific advice**: what to do without a position vs. what to do as a holder
 - **Concrete sniper levels**: buy price, stop-loss price, target price (to two decimals)
 - **Checklist**: mark each item with ✅/⚠️/❌
-- **News time compliance**: `latest_news`, `risk_alerts` and `positive_catalysts` must not contain information older than the last {news_window_days} days or with an unknown date
+- **News time compliance**: `latest_news` must not contain information older than the last {news_window_days} days or with an unknown date; `risk_alerts` and `positive_catalysts` MAY cite dated 30-day major events (M&A / short-seller / rating actions from the major-events layer) with their YYYY-MM-DD date
 - **Technical consistency**: never use mutually exclusive conclusions such as "bearish alignment" and "bullish alignment" as valid evidence at the same time; if fundamentals/events conflict with technicals, state explicitly "event-led, technicals not yet confirmed" or "fundamentals lean positive, but technicals are not yet confirmed"
 
 Output the complete Decision Dashboard in JSON format."""
@@ -6046,7 +6049,7 @@ Output the complete Decision Dashboard in JSON format."""
 - **持仓分类建议**：空仓者怎么做 vs 持仓者怎么做
 - **具体狙击点位**：买入价、止损价、目标价（精确到分）
 - **检查清单**：每项用 ✅/⚠️/❌ 标记
-- **消息面时间合规**：`latest_news`、`risk_alerts`、`positive_catalysts` 不得包含超出近{news_window_days}日或时间未知的信息
+- **消息面时间合规**：`latest_news` 不得包含超出近{news_window_days}日或时间未知的信息；`risk_alerts`、`positive_catalysts` 可引用带 YYYY-MM-DD 日期的近30天重大事件（并购/做空/评级，来自重大事件层）
 - **技术面一致性**：严禁把“空头排列”和“多头排列”等互斥结论同时当作有效依据；若基本面/事件面与技术面冲突，必须明确写“事件先行、技术待确认”或“基本面偏多，但技术面尚未确认”
  
 请输出完整的 JSON 格式决策仪表盘。"""
