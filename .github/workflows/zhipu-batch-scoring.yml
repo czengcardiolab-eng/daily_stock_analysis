@@ -67,10 +67,19 @@ jobs:
         with:
           python-version: '3.11'
           cache: 'pip'
-      - name: Install minimal deps (yfinance data layer only)
+      # Deps = full import chain of scripts/zhipu_batch_scoring.py, verified
+      # in a clean venv (2026-12-15). data_provider/__init__.py imports every
+      # fetcher module, so importing YfinanceFetcher also pulls
+      # fake-useragent (eastmoney patch), python-dotenv, pydantic and httpx
+      # via src.* modules; yfinance_fetcher itself needs tenacity + pandas.
+      # First trial run failed on missing tenacity because only yfinance and
+      # pandas were declared here.
+      - name: Install minimal deps (batch script import chain)
         run: |
           pip install --upgrade pip
-          pip install "yfinance>=0.2.0" pandas
+          pip install "yfinance>=0.2.0" "pandas>=2.0.0" "tenacity>=8.2.0" \
+            "fake-useragent>=1.4.0" "python-dotenv>=1.0.0" "pydantic>=2.0" \
+            "httpx[socks]"
       - name: Run batch scoring
         env:
           LLM_ZHIPU_API_KEY: ${{ secrets.LLM_ZHIPU_API_KEY }}
