@@ -408,6 +408,28 @@ class _AllModelsFailedError(Exception):
         self.last_error_message = last_error_message
 
 
+
+def _is_zhipu_glm_model(model: str, model_list: Optional[List[Dict[str, Any]]] = None) -> bool:
+    """True for Zhipu GLM routes (glm-* model name or bigmodel.cn endpoint).
+
+    GLM channels are configured as openai/glm-* against open.bigmodel.cn, so
+    the provider namespace alone (``openai``) does not identify them.
+    """
+    model_short = str(model or "").split("/")[-1].strip().lower()
+    if model_short.startswith("glm-"):
+        return True
+    for entry in model_list or []:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("model_name") or "").strip() != str(model or "").strip():
+            continue
+        params = entry.get("litellm_params") or {}
+        base = str(params.get("api_base") or params.get("base_url") or "").lower()
+        wire = str(params.get("model") or "").split("/")[-1].strip().lower()
+        if "bigmodel.cn" in base or wire.startswith("glm-"):
+            return True
+    return False
+
 from src.utils.data_processing import normalize_report_signal_attribution
 
 
@@ -4355,7 +4377,13 @@ none may be omitted; write missing when unconfirmed",
             raise_if_stock_cancelled()
             last_model = model
             origins = route_deployment_origins(config.llm_model_list, model)
+            is_zhipu_glm = _is_zhipu_glm_model(model, config.llm_model_list)
             model_stream = bool(stream and not origins.has_hermes)
+            if is_zhipu_glm and not getattr(config, "llm_zhipu_stream_enabled", False):
+                # GLM streaming returns empty streams after long waits on
+                # large prompts; non-stream is the reliable path (batch
+                # scoring uses it successfully on the same account).
+                model_stream = False
             recovery_model_list = config.llm_model_list
             legacy_router_model_list = getattr(self, "_legacy_router_model_list", None) or []
             if legacy_router_model_list and model == config.litellm_model and not use_channel_router:
@@ -4475,14 +4503,29 @@ none may be omitted; write missing when unconfirmed",
                 call_kwargs = hint_result.call_kwargs
                 if requested_timeout not in (None, ""):
                     call_kwargs["timeout"] = requested_timeout
+                elif is_zhipu_glm:
+                    _zhipu_timeout = float(
+                        getattr(config, "llm_zhipu_timeout_seconds", 90.0) or 0
+                    )
+                    if _zhipu_timeout > 0:
+                        call_kwargs["timeout"] = _zhipu_timeout
+                else:
+                    _attempt_timeout = float(
+                        getattr(config, "llm_model_attempt_timeout_seconds", 180.0) or 0
+                    )
+                    if _attempt_timeout > 0:
+                        call_kwargs["timeout"] = _attempt_timeout
                 if hint_result.diagnostics:
                     logger.debug("[PromptCache] %s", hint_result.diagnostics)
 
                 _stream_text: Optional[str] = None
                 _stream_usage: Dict[str, Any] = {}
                 _stream_transport_engine: Optional[str] = None
+                _stream_failed = False
+                _stream_failed_slow = False
 
                 if model_stream:
+                    _stream_started_at = time.monotonic()
                     try:
                         stream_response = call_litellm_with_param_recovery(
                             lambda kwargs: self._dispatch_litellm_completion(
@@ -4529,6 +4572,20 @@ none may be omitted; write missing when unconfirmed",
                             if recorder is not None:
                                 recorder.record(err_usage, err_model)
                         safe_error = self._sanitize_litellm_exception_text(exc, config=config, model=model)
+                        _stream_failed = True
+                        _skip_after = float(
+                            getattr(
+                                config,
+                                "llm_stream_slow_failure_skip_retry_seconds",
+                                45.0,
+                            )
+                            or 0
+                        )
+                        if (
+                            _skip_after > 0
+                            and time.monotonic() - _stream_started_at >= _skip_after
+                        ):
+                            _stream_failed_slow = True
                         if exc.partial_received:
                             logger.warning(
                                 "[LiteLLM] %s stream failed after partial output, retrying non-stream for same model: %s",
@@ -4546,6 +4603,20 @@ none may be omitted; write missing when unconfirmed",
                         raise
                     except Exception as exc:
                         safe_error = self._sanitize_litellm_exception_text(exc, config=config, model=model)
+                        _stream_failed = True
+                        _skip_after = float(
+                            getattr(
+                                config,
+                                "llm_stream_slow_failure_skip_retry_seconds",
+                                45.0,
+                            )
+                            or 0
+                        )
+                        if (
+                            _skip_after > 0
+                            and time.monotonic() - _stream_started_at >= _skip_after
+                        ):
+                            _stream_failed_slow = True
                         logger.warning(
                             "[LiteLLM] %s stream request failed before first chunk, falling back to non-stream: %s",
                             model,
@@ -4575,6 +4646,24 @@ none may be omitted; write missing when unconfirmed",
                     if response_validator is not None:
                         response_validator(_stream_text)
                     return _stream_text, actual_model, _stream_usage
+
+                if _stream_failed_slow:
+                    # The stream already burned a large slice of the per-stock
+                    # budget before failing (2026-12-15: ~155s empty GLM
+                    # streams). Retrying the same model non-stream then hung
+                    # until the 300s stock timeout and configured fallbacks
+                    # never ran. Go straight to the next fallback model.
+                    raise RuntimeError(
+                        f"{model} stream failed slowly; skipping same-model "
+                        "non-stream retry to preserve fallback budget"
+                    )
+                if _stream_failed and requested_timeout in (None, "") and not is_zhipu_glm:
+                    _retry_timeout = float(
+                        getattr(config, "llm_nonstream_retry_timeout_seconds", 150.0)
+                        or 0
+                    )
+                    if _retry_timeout > 0:
+                        call_kwargs["timeout"] = _retry_timeout
 
                 response = call_litellm_with_param_recovery(
                     lambda kwargs: self._dispatch_litellm_completion(

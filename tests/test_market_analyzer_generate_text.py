@@ -2529,6 +2529,8 @@ class TestAnalyzerGenerateText:
         analyzer._config_override = SimpleNamespace(
             litellm_model="glm-router",
             litellm_fallback_models=[],
+            # GLM defaults to non-stream; opt in to exercise stream usage.
+            llm_zhipu_stream_enabled=True,
             llm_model_list=[
                 {
                     "model_name": "glm-router",

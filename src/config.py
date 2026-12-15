@@ -1350,6 +1350,24 @@ class Config:
     # deterministic scoring/decision outputs. Non-decision calls keep
     # llm_temperature.
     llm_decision_temperature: float = 0.1
+    # Zhipu GLM streaming can return an empty stream after a long wait on
+    # large analysis prompts (2026-12-15 run #37: ~155s, then same-model
+    # non-stream retry hung until the 300s per-stock timeout, so configured
+    # fallbacks never ran). Default GLM to non-stream with a bounded attempt
+    # timeout so a hang falls through to LITELLM_FALLBACK_MODELS in time.
+    llm_zhipu_stream_enabled: bool = False  # LLM_ZHIPU_STREAM
+    llm_zhipu_timeout_seconds: float = 90.0  # LLM_ZHIPU_TIMEOUT_SECONDS
+    # Generic per-model attempt timeout (LLM_MODEL_ATTEMPT_TIMEOUT_SECONDS);
+    # 0 disables. Keeps one hanging model from eating the whole per-stock
+    # budget before fallbacks get a chance.
+    llm_model_attempt_timeout_seconds: float = 180.0
+    # If a stream fails only after this many seconds, skip the same-model
+    # non-stream retry and go straight to the next fallback model
+    # (LLM_STREAM_SLOW_FAILURE_SKIP_RETRY_SECONDS; 0 disables the skip).
+    llm_stream_slow_failure_skip_retry_seconds: float = 45.0
+    # Timeout cap for the same-model non-stream retry after a fast stream
+    # failure (LLM_NONSTREAM_RETRY_TIMEOUT_SECONDS; 0 disables).
+    llm_nonstream_retry_timeout_seconds: float = 150.0
     # B1: US daily bars primary source. "longbridge" (default) routes US
     # equity/ETF daily bars to Longbridge first with a Yfinance cross-check;
     # "alpaca" preserves the legacy Alpaca-first routing.
@@ -2326,6 +2344,33 @@ class Config:
                 os.getenv("LLM_DECISION_TEMPERATURE"),
                 default=0.1,
                 field_name="LLM_DECISION_TEMPERATURE",
+            ),
+            llm_zhipu_stream_enabled=parse_env_bool(
+                os.getenv("LLM_ZHIPU_STREAM"), default=False
+            ),
+            llm_zhipu_timeout_seconds=parse_env_float(
+                os.getenv("LLM_ZHIPU_TIMEOUT_SECONDS"),
+                default=90.0,
+                field_name="LLM_ZHIPU_TIMEOUT_SECONDS",
+                minimum=0.0,
+            ),
+            llm_model_attempt_timeout_seconds=parse_env_float(
+                os.getenv("LLM_MODEL_ATTEMPT_TIMEOUT_SECONDS"),
+                default=180.0,
+                field_name="LLM_MODEL_ATTEMPT_TIMEOUT_SECONDS",
+                minimum=0.0,
+            ),
+            llm_stream_slow_failure_skip_retry_seconds=parse_env_float(
+                os.getenv("LLM_STREAM_SLOW_FAILURE_SKIP_RETRY_SECONDS"),
+                default=45.0,
+                field_name="LLM_STREAM_SLOW_FAILURE_SKIP_RETRY_SECONDS",
+                minimum=0.0,
+            ),
+            llm_nonstream_retry_timeout_seconds=parse_env_float(
+                os.getenv("LLM_NONSTREAM_RETRY_TIMEOUT_SECONDS"),
+                default=150.0,
+                field_name="LLM_NONSTREAM_RETRY_TIMEOUT_SECONDS",
+                minimum=0.0,
             ),
             us_primary_source=normalize_us_primary_source(
                 os.getenv("US_PRIMARY_SOURCE")),
