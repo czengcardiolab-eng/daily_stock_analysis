@@ -1,0 +1,99 @@
+name: Zhipu batch scoring (manual)
+
+# Manual-only batch replay of DSA scoring prompts on historical dates,
+# to consume expiring Zhipu free-token packs with calibration data.
+# No schedule trigger on purpose.
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: 'Zhipu model (glm-5.3-flash / glm-5.3-flashx)'
+        required: true
+        default: 'glm-5.3-flash'
+        type: string
+      stocks:
+        description: 'Comma-separated tickers'
+        required: true
+        default: 'SPY,QQQ,GLD,CRWD,SKHY,MSFT,GOOG,RKLB'
+        type: string
+      start_date:
+        description: 'First scoring date (YYYY-MM-DD)'
+        required: true
+        type: string
+      end_date:
+        description: 'Last scoring date (YYYY-MM-DD)'
+        required: true
+        type: string
+      token_budget:
+        description: 'Hard token budget cap for this model in the output file'
+        required: true
+        default: '14000000'
+        type: string
+      lookbacks:
+        description: 'Lookback windows per date, comma list (one call each)'
+        required: false
+        default: '60,120,180'
+        type: string
+      sample_every:
+        description: 'Score every Nth trading day (1=all, 3=subset for flashx A/B)'
+        required: false
+        default: '1'
+        type: string
+      concurrency:
+        description: 'Concurrent API calls (keep low; Zhipu rate limit unknown)'
+        required: false
+        default: '2'
+        type: string
+      max_calls:
+        description: 'Optional cap on calls this run (blank = no cap)'
+        required: false
+        default: ''
+        type: string
+
+concurrency:
+  group: zhipu-batch-scoring
+  cancel-in-progress: false
+
+jobs:
+  batch-scoring:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+      - name: Install minimal deps (yfinance data layer only)
+        run: |
+          pip install --upgrade pip
+          pip install "yfinance>=0.2.0" pandas
+      - name: Run batch scoring
+        env:
+          LLM_ZHIPU_API_KEY: ${{ secrets.LLM_ZHIPU_API_KEY }}
+          LLM_ZHIPU_BASE_URL: https://open.bigmodel.cn/api/paas/v4
+        run: |
+          EXTRA=""
+          if [ -n "${{ inputs.max_calls }}" ]; then EXTRA="--max-calls ${{ inputs.max_calls }}"; fi
+          python scripts/zhipu_batch_scoring.py \
+            --model "${{ inputs.model }}" \
+            --stocks "${{ inputs.stocks }}" \
+            --start "${{ inputs.start_date }}" \
+            --end "${{ inputs.end_date }}" \
+            --token-budget "${{ inputs.token_budget }}" \
+            --lookbacks "${{ inputs.lookbacks }}" \
+            --sample-every "${{ inputs.sample_every }}" \
+            --concurrency "${{ inputs.concurrency }}" \
+            --output batch_scoring_results.jsonl $EXTRA
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zhipu-batch-scoring-${{ inputs.model }}-${{ github.run_id }}
+          path: |
+            batch_scoring_results.jsonl
+            batch_scoring_results.summary.md
+          if-no-files-found: warn
