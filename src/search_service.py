@@ -269,6 +269,10 @@ class SearchResponse:
     success: bool = True
     error_message: Optional[str] = None
     search_time: float = 0.0  # 搜索耗时（秒）
+    # Major-events layer only: True when every sub-query got at least one
+    # successful provider response (empty is then a verified "none found"),
+    # False when some sub-query failed on all providers, None elsewhere.
+    coverage_verified: Optional[bool] = None
     
     def mark_retrieved(self) -> None:
         """Record actual acquisition once; preserve timestamps on cached/copied results."""
@@ -2562,6 +2566,8 @@ class SearchService:
         searxng_timeout_seconds: Optional[int] = None,
         news_max_age_days: int = 3,
         news_strategy_profile: str = "short",
+        major_events_max_results: int = 5,
+        major_events_max_providers: int = 2,
     ):
         """
         初始化搜索服务
@@ -2594,8 +2600,12 @@ class SearchService:
             "searxng_timeout_seconds": searxng_timeout_seconds,
             "news_max_age_days": int(news_max_age_days),
             "news_strategy_profile": news_strategy_profile,
+            "major_events_max_results": int(major_events_max_results),
+            "major_events_max_providers": int(major_events_max_providers),
         }
         self._providers: List[BaseSearchProvider] = []
+        self.major_events_max_results = max(1, int(major_events_max_results))
+        self.major_events_max_providers = max(1, int(major_events_max_providers))
         self.news_max_age_days = max(1, news_max_age_days)
         raw_profile = (news_strategy_profile or "short").strip().lower()
         self.news_strategy_profile = normalize_news_strategy_profile(news_strategy_profile)
@@ -4759,6 +4769,91 @@ class SearchService:
             error_message="事件搜索失败"
         )
     
+
+    # Event-importance tiers for the 30-day major-event layer. Higher wins
+    # truncation regardless of recency: an acquisition or a disclosed short
+    # three weeks ago matters more than yesterday's price-target tweak.
+    _MAJOR_EVENT_TIERS = (
+        (100, ("acquisition", "acquire", "merger", "buyout", "takeover",
+               "short seller", "short position", "shorts ", "burry",
+               "并购", "收购", "重大资产重组", "做空", "借壳")),
+        (60, ("downgrade", "upgrade", "rating cut", "rating raised",
+              "评级下调", "评级上调", "下调评级", "上调评级")),
+        (30, ("price target", "target price", "目标价")),
+        (10, ("insider selling", "insider sale", "内部人卖", "减持")),
+    )
+
+    @classmethod
+    def _major_event_importance(cls, item: SearchResult) -> int:
+        text = f"{item.title or ''} {item.snippet or ''}".lower()
+        for score, terms in cls._MAJOR_EVENT_TIERS:
+            if any(term in text for term in terms):
+                return score
+        return 0
+
+    @classmethod
+    def _sort_major_events(cls, results: List[SearchResult]) -> List[SearchResult]:
+        def key(entry):
+            index, item = entry
+            pub = cls._normalize_news_publish_date(item.published_date)
+            return (-cls._major_event_importance(item),
+                    -(pub.toordinal() if pub else 0), index)
+        return [item for _, item in sorted(enumerate(results), key=key)]
+
+    def _search_major_events(self, dim: Dict[str, Any], *, request_days: int) -> SearchResponse:
+        """Keyword search for 30-day major events with provider fallback.
+
+        Each sub-query tries providers (Tavily first, then configured order)
+        until one succeeds with results, up to major_events_max_providers.
+        Coverage is verified only when every sub-query got at least one
+        successful provider response; a single dead source (e.g. Anspire
+        out of balance) therefore does not mark coverage unverified when
+        another source answered.
+        """
+        queries = dim.get('queries') or [dim['query']]
+        providers = [p for p in self._providers if p.is_available]
+        providers.sort(key=lambda p: 0 if isinstance(p, TavilySearchProvider) else 1)
+        fetch_size = max(10, self.major_events_max_results * 2)
+        merged: List[SearchResult] = []
+        used_providers: List[str] = []
+        errors: List[str] = []
+        all_covered = bool(providers)
+        for query in queries:
+            covered = False
+            for provider in providers[: self.major_events_max_providers]:
+                raise_if_stock_cancelled()
+                if isinstance(provider, TavilySearchProvider):
+                    resp = provider.search(query, max_results=fetch_size,
+                                           days=request_days, topic='news')
+                else:
+                    resp = provider.search(query, max_results=fetch_size,
+                                           days=request_days)
+                if resp.success:
+                    covered = True
+                    if provider.name not in used_providers:
+                        used_providers.append(provider.name)
+                    merged.extend(resp.results)
+                    if resp.results:
+                        break
+                    # Successful but empty: one more provider may still
+                    # find the event; coverage already counts as answered.
+                else:
+                    errors.append(f"{provider.name}: {resp.error_message}")
+                    logger.warning(
+                        "[IntelSearch] major events provider %s failed, falling back: %s",
+                        provider.name, resp.error_message)
+            if not covered:
+                all_covered = False
+        merged = self._sort_major_events(merged)
+        return SearchResponse(
+            query=" | ".join(queries),
+            results=merged,
+            provider="+".join(used_providers) if used_providers else "None",
+            success=all_covered or bool(merged),
+            error_message="; ".join(errors) if errors and not all_covered else None,
+            coverage_verified=all_covered,
+        )
+
     def search_comprehensive_intel(
         self,
         stock_code: str,
@@ -4850,6 +4945,14 @@ class SearchService:
                     # passes max_searches=6 to include it.
                     'name': 'major_events',
                     'query': f"{effective_name} {stock_code} acquisition merger short seller downgrade upgrade rating",
+                    # Two keyword sub-queries (company name + ticker each):
+                    # M&A/short and rating actions separately, so neither
+                    # dilutes the other. Keyword providers only — symbol-only
+                    # news feeds ignore the event terms entirely.
+                    'queries': [
+                        f"{effective_name} {stock_code} acquisition merger buyout takeover short seller short interest",
+                        f"{effective_name} {stock_code} downgrade upgrade rating analyst",
+                    ],
                     'desc': 'major events 30d',
                     'tavily_topic': 'news',
                     'strict_freshness': True,
@@ -4915,6 +5018,10 @@ class SearchService:
                 {
                     'name': 'major_events',
                     'query': f"{stock_name} {stock_code} 并购 收购 做空 评级下调 评级上调 重大资产重组",
+                    'queries': [
+                        f"{stock_name} {stock_code} 并购 收购 重大资产重组 做空 借壳",
+                        f"{stock_name} {stock_code} 评级下调 评级上调 机构评级",
+                    ],
                     'desc': 'major events 30d',
                     'tavily_topic': 'news',
                     'strict_freshness': True,
@@ -4955,10 +5062,18 @@ class SearchService:
                       else search_days)
             )
 
+            # Major events: keyword providers with per-sub-query fallback.
+            # Never Alpaca symbol news (it ignores event terms and returns
+            # only the newest items) and never a single round-robin provider
+            # (one dead source, e.g. Anspire out of balance, must not zero
+            # out coverage when Tavily is healthy).
+            if dim['name'] == 'major_events':
+                response = self._search_major_events(dim, request_days=request_days)
+                provider = None
             # 新闻维度：美股优先走 Alpaca 新闻（免费、按代码取），不消耗 Tavily 额度。
             # risk_check 的查询里没有代码，补上代码以便提取 symbol。
-            _alpaca_news = getattr(self, "_alpaca_news_provider", None)
-            if dim.get('tavily_topic') == 'news' and is_foreign and _alpaca_news is not None:
+            elif dim.get('tavily_topic') == 'news' and is_foreign and getattr(self, "_alpaca_news_provider", None) is not None:
+                _alpaca_news = self._alpaca_news_provider
                 provider = _alpaca_news
                 alpaca_query = dim['query'] if stock_code in dim['query'] else f"{dim['query']} {stock_code}"
                 logger.info(
@@ -5002,49 +5117,74 @@ class SearchService:
                         days=request_days,
                     )
             raise_if_stock_cancelled()
-            if dim['strict_freshness']:
+            provider_name = provider.name if provider is not None else response.provider
+            if dim['name'] == 'major_events':
+                # Freshness filter, then event-importance order (not generic
+                # relevance/recency) before truncation, so a 3-week-old
+                # acquisition/short item is not crowded out by yesterday's
+                # price-target notes. Coverage flag rides through.
                 filtered_response = self._filter_news_response(
                     response,
-                    search_days=dim['window_days'] if 'window_days' in dim else search_days,
-                    max_results=provider_max_results,
+                    search_days=dim['window_days'],
+                    max_results=max(provider_max_results, len(response.results)),
                     deduplicate=False,
-                    log_scope=f"{stock_code}:{provider.name}:{dim['name']}",
+                    log_scope=f"{stock_code}:{provider_name}:{dim['name']}",
                 )
-            elif dim['name'] in self.ANALYTICAL_INTEL_DIMENSIONS:
-                filtered_response = self._filter_news_response(
-                    response,
-                    search_days=self.ANALYTICAL_INTEL_LOOKBACK_DAYS,
-                    max_results=provider_max_results,
-                    keep_unknown=True,
-                    deduplicate=False,
-                    log_scope=f"{stock_code}:{provider.name}:{dim['name']}",
+                filtered_response = self._deduplicate_news_response(
+                    filtered_response,
+                    max_results=max(provider_max_results, len(filtered_response.results)),
                 )
+                filtered_response.results = self._sort_major_events(
+                    filtered_response.results
+                )[: self.major_events_max_results]
+                filtered_response.coverage_verified = response.coverage_verified
+                filtered_response.success = response.success
+                filtered_response.provider = response.provider
+                filtered_response.error_message = response.error_message
             else:
-                filtered_response = self._normalize_and_limit_response(
-                    response,
-                    max_results=provider_max_results,
-                    deduplicate=False,
+                if dim['strict_freshness']:
+                    filtered_response = self._filter_news_response(
+                        response,
+                        search_days=dim['window_days'] if 'window_days' in dim else search_days,
+                        max_results=provider_max_results,
+                        deduplicate=False,
+                        log_scope=f"{stock_code}:{provider_name}:{dim['name']}",
+                    )
+                elif dim['name'] in self.ANALYTICAL_INTEL_DIMENSIONS:
+                    filtered_response = self._filter_news_response(
+                        response,
+                        search_days=self.ANALYTICAL_INTEL_LOOKBACK_DAYS,
+                        max_results=provider_max_results,
+                        keep_unknown=True,
+                        deduplicate=False,
+                        log_scope=f"{stock_code}:{provider_name}:{dim['name']}",
+                    )
+                else:
+                    filtered_response = self._normalize_and_limit_response(
+                        response,
+                        max_results=provider_max_results,
+                        deduplicate=False,
+                    )
+                filtered_response = self._rank_news_response(
+                    filtered_response,
+                    stock_code=stock_code,
+                    stock_name=stock_name,
+                    prefer_chinese=self._should_prefer_chinese_news(stock_code, stock_name),
+                    max_results=len(filtered_response.results),
+                    log_scope=f"{stock_code}:{provider_name}:{dim['name']}:rank",
                 )
-            filtered_response = self._rank_news_response(
-                filtered_response,
-                stock_code=stock_code,
-                stock_name=stock_name,
-                prefer_chinese=self._should_prefer_chinese_news(stock_code, stock_name),
-                max_results=len(filtered_response.results),
-                log_scope=f"{stock_code}:{provider.name}:{dim['name']}:rank",
-            )
-            filtered_response = self._filter_ranked_news_for_context(
-                filtered_response,
-                log_scope=f"{stock_code}:{provider.name}:{dim['name']}:admission",
-            )
-            filtered_response = self._deduplicate_news_response(
-                filtered_response,
-                max_results=provider_max_results,
-            )
-            filtered_response = self._limit_search_response(
-                filtered_response,
-                max_results=target_per_dimension,
-            )
+                filtered_response = self._filter_ranked_news_for_context(
+                    filtered_response,
+                    log_scope=f"{stock_code}:{provider_name}:{dim['name']}:admission",
+                )
+                filtered_response = self._deduplicate_news_response(
+                    filtered_response,
+                    max_results=provider_max_results,
+                )
+                filtered_response = self._limit_search_response(
+                    filtered_response,
+                    max_results=target_per_dimension,
+                )
             results[dim['name']] = filtered_response
             search_count += 1
             
@@ -5132,6 +5272,10 @@ class SearchService:
                         if r.relevance_reasons:
                             relevance_parts.append(f"依据: {'；'.join(r.relevance_reasons[:3])}")
                         lines.append(f"     关联度: {'; '.join(relevance_parts)}")
+            elif dim_name == 'major_events' and resp.coverage_verified:
+                lines.append(
+                    "  已排查近30天并购/做空/评级，未发现此类重大事件"
+                    "（搜索覆盖已验证）")
             elif dim_name == 'major_events':
                 # Empty/failed major-event search is NOT evidence of no
                 # events (查不到 != 没有): coverage is unverified.
