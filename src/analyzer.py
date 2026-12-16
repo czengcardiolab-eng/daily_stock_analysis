@@ -430,6 +430,83 @@ def _is_zhipu_glm_model(model: str, model_list: Optional[List[Dict[str, Any]]] =
             return True
     return False
 
+
+# --- Prompt token budget guard (2026-12-16 run #39) ---
+# Groq free-tier qwen3.8-27b rejects any request whose input exceeds
+# 7000 tokens/minute outright; CRWD (7870) and SKHY (7640) prompts were
+# refused and both stocks dropped from the report. Estimate tokens
+# conservatively and trim the news context (lowest-value sections
+# first, major events last) so system+user stays under the budget.
+
+_NEWS_SECTION_DROP_ORDER = (
+    "🏭",  # industry
+    "📈",  # market analysis
+    "📋",  # announcements
+    "📊",  # earnings
+    "⚠️",  # risk check
+    "📰",  # latest news
+    # 📌 major events is trimmed last, never dropped whole
+)
+
+
+def estimate_prompt_tokens(text: str) -> int:
+    """Conservative token estimate: CJK chars ~1 token, others ~1/3."""
+    if not text:
+        return 0
+    cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff" or "\u3400" <= ch <= "\u4dbf")
+    other = len(text) - cjk
+    return cjk + (other + 2) // 3
+
+
+def _split_news_sections(news_context: str):
+    """Split intel report into (header, [(marker, text), ...])."""
+    lines = news_context.splitlines(keepends=True)
+    header, sections, current = [], [], None
+    for line in lines:
+        stripped = line.lstrip()
+        marker = next((m for m in _NEWS_SECTION_DROP_ORDER + ("📌",)
+                       if stripped.startswith(m)), None)
+        if marker:
+            current = [marker, line]
+            sections.append(current)
+        elif current is None:
+            header.append(line)
+        else:
+            current[1] += line
+    return "".join(header), [(m, t) for m, t in sections]
+
+
+def trim_news_context_to_budget(news_context: str, max_tokens: int) -> str:
+    """Trim news sections until estimated tokens fit max_tokens.
+
+    Drops low-priority sections first; if only major events remain and
+    still over, truncates item lines from the end of that section.
+    """
+    if not news_context or max_tokens <= 0:
+        return "" if max_tokens <= 0 else news_context
+    if estimate_prompt_tokens(news_context) <= max_tokens:
+        return news_context
+    header, sections = _split_news_sections(news_context)
+    if not sections:
+        # Unstructured text: hard-truncate by characters, keep the head.
+        while news_context and estimate_prompt_tokens(news_context) > max_tokens:
+            news_context = news_context[: int(len(news_context) * 0.9)]
+        return news_context
+    kept = list(sections)
+    for marker in _NEWS_SECTION_DROP_ORDER:
+        if estimate_prompt_tokens(header + "".join(t for _, t in kept)) <= max_tokens:
+            break
+        kept = [(m, t) for m, t in kept if m != marker]
+    text = header + "".join(t for _, t in kept)
+    # Still over (major events alone too big): drop trailing lines.
+    while text and estimate_prompt_tokens(text) > max_tokens:
+        lines = text.rstrip("\n").splitlines()
+        if len(lines) <= 2:
+            break
+        text = "\n".join(lines[:-1]) + "\n"
+    return text
+
+
 from src.utils.data_processing import normalize_report_signal_attribution
 
 
@@ -5067,6 +5144,35 @@ none may be omitted; write missing when unconfirmed",
                 report_language=report_language,
                 analysis_context_pack_summary=analysis_context_pack_summary,
             )
+            # Prompt token budget: keep system+user under the primary
+            # model's per-request input cap (Groq free tier: 7000).
+            _budget = int(getattr(config, "llm_prompt_token_budget", 6500) or 0)
+            if _budget > 0 and news_context:
+                _est = estimate_prompt_tokens(system_prompt) + estimate_prompt_tokens(prompt)
+                if _est > _budget:
+                    _news_est = estimate_prompt_tokens(news_context)
+                    _allowed_news = max(0, _news_est - (_est - _budget))
+                    _trimmed_news = trim_news_context_to_budget(news_context, _allowed_news)
+                    logger.warning(
+                        "[LLM Prompt Budget] %s estimated %s tokens > budget %s; "
+                        "trimming news context %s -> %s est tokens",
+                        code, _est, _budget, _news_est,
+                        estimate_prompt_tokens(_trimmed_news),
+                    )
+                    prompt = self._format_prompt(
+                        context,
+                        name,
+                        _trimmed_news,
+                        report_language=report_language,
+                        analysis_context_pack_summary=analysis_context_pack_summary,
+                    )
+                    _est_after = estimate_prompt_tokens(system_prompt) + estimate_prompt_tokens(prompt)
+                    if _est_after > _budget:
+                        logger.warning(
+                            "[LLM Prompt Budget] %s still estimated %s tokens > budget %s "
+                            "after news trim; primary model may reject, fallback chain will handle",
+                            code, _est_after, _budget,
+                        )
             legacy_audit_context = {
                 "language": report_language,
                 "market_group": _legacy_market_group(code),
