@@ -327,11 +327,15 @@ class _LiteLLMStreamError(RuntimeError):
         partial_received: bool = False,
         usage: Optional[Dict[str, Any]] = None,
         response_model: Optional[str] = None,
+        empty_response: bool = False,
     ):
         super().__init__(message)
         self.partial_received = partial_received
         self.usage = usage or {}
         self.response_model = response_model
+        # True when the stream completed but produced no content at all,
+        # as opposed to a timeout/interruption mid-stream.
+        self.empty_response = empty_response
 
 
 @dataclass
@@ -591,6 +595,10 @@ def check_content_integrity(
 
 def apply_placeholder_fill(result: "AnalysisResult", missing_fields: List[str]) -> None:
     """Fill missing mandatory fields with placeholders (in-place). Module-level for pipeline."""
+    if missing_fields:
+        # Explicit visibility: report rendering and logs must surface that
+        # these fields are placeholders, not model conclusions.
+        result.integrity_placeholder_fields = list(missing_fields)
 
     def _is_blank_text(value: Any) -> bool:
         if value is None:
@@ -704,6 +712,114 @@ def apply_placeholder_fill(result: "AnalysisResult", missing_fields: List[str]) 
             elif field in phase_decision_placeholders:
                 if _is_blank_text(phase_decision.get(field.rsplit(".", 1)[-1])):
                     phase_decision[field.rsplit(".", 1)[-1]] = phase_decision_placeholders[field]
+
+
+# ---------- targeted integrity repair merge ----------
+
+_INTEGRITY_TEXT_FIELDS = {
+    "operation_advice",
+    "analysis_summary",
+    "dashboard.core_conclusion.one_sentence",
+    "dashboard.phase_decision.action_window",
+    "dashboard.phase_decision.immediate_action",
+    "dashboard.phase_decision.next_check_time",
+    "dashboard.phase_decision.confidence_reason",
+}
+_INTEGRITY_LIST_FIELDS = {
+    "dashboard.intelligence.risk_alerts",
+    "dashboard.phase_decision.watch_conditions",
+    "dashboard.phase_decision.data_limitations",
+}
+
+
+def _repair_candidate_value(repair_data: Dict[str, Any], field: str) -> Any:
+    """Look up *field* in a repair payload.
+
+    Accepts a flat dotted key, the full nested path, or the nested path
+    without the leading "dashboard." wrapper (models often drop it).
+    """
+    if field in repair_data:
+        return repair_data[field]
+    paths = [field]
+    if field.startswith("dashboard."):
+        paths.append(field[len("dashboard."):])
+    for path in paths:
+        node: Any = repair_data
+        found = True
+        for part in path.split("."):
+            if isinstance(node, dict) and part in node:
+                node = node[part]
+            else:
+                found = False
+                break
+        if found:
+            return node
+    return None
+
+
+def _repair_value_valid(field: str, value: Any) -> bool:
+    if field == "sentiment_score":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if field in _INTEGRITY_TEXT_FIELDS:
+        return isinstance(value, str) and bool(value.strip())
+    if field in _INTEGRITY_LIST_FIELDS:
+        return isinstance(value, list)
+    if field == "dashboard.phase_decision.phase_context":
+        return isinstance(value, dict)
+    if field == "dashboard.battle_plan.sniper_points.stop_loss":
+        if value is None or isinstance(value, (list, tuple, dict, bool)):
+            return False
+        if isinstance(value, str):
+            return bool(value.strip())
+        return isinstance(value, (int, float))
+    return False
+
+
+def _set_repair_value(result: "AnalysisResult", field: str, value: Any) -> None:
+    if field == "sentiment_score":
+        result.sentiment_score = int(value)
+        return
+    if field == "operation_advice":
+        result.operation_advice = value
+        return
+    if field == "analysis_summary":
+        result.analysis_summary = value
+        return
+    parts = field.split(".")
+    if not isinstance(result.dashboard, dict):
+        result.dashboard = {}
+    node = result.dashboard
+    for part in parts[1:-1]:
+        child = node.get(part)
+        if not isinstance(child, dict):
+            child = {}
+            node[part] = child
+        node = child
+    node[parts[-1]] = value
+
+
+def merge_integrity_repair(
+    result: "AnalysisResult",
+    repair_data: Dict[str, Any],
+    missing_fields: List[str],
+) -> List[str]:
+    """Merge targeted-repair values into *result* for missing fields only.
+
+    Only fields listed in *missing_fields* are touched, and only when the
+    repair payload provides a type-valid value; existing valid fields are
+    never overwritten. Returns the fields actually applied. The caller must
+    re-run check_content_integrity as the authoritative gate.
+    """
+    if not isinstance(repair_data, dict):
+        return []
+    applied: List[str] = []
+    for field in missing_fields:
+        value = _repair_candidate_value(repair_data, field)
+        if not _repair_value_valid(field, value):
+            continue
+        _set_repair_value(result, field, value)
+        applied.append(field)
+    return applied
 
 
 # ---------- chip_structure fallback (Issue #589) ----------
@@ -2355,6 +2471,9 @@ class AnalysisResult:
     # 30-day major-event search outcome (runtime only, for report rendering;
     # deterministic layer, not LLM text). None = legacy/unknown.
     major_events_context: Optional[Dict[str, Any]] = None
+    # Mandatory fields filled with placeholders after integrity retries were
+    # exhausted (runtime only, for explicit report/log visibility; not persisted).
+    integrity_placeholder_fields: Optional[List[str]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         """转换为字典"""
@@ -4239,6 +4358,7 @@ none may be omitted; write missing when unconfirmed",
                 partial_received=False,
                 usage=usage,
                 response_model=response_model or None,
+                empty_response=True,
             )
 
         if progress_callback and chars_received > 0:
@@ -4600,6 +4720,7 @@ none may be omitted; write missing when unconfirmed",
                 _stream_transport_engine: Optional[str] = None
                 _stream_failed = False
                 _stream_failed_slow = False
+                _stream_empty = False
 
                 if model_stream:
                     _stream_started_at = time.monotonic()
@@ -4663,7 +4784,14 @@ none may be omitted; write missing when unconfirmed",
                             and time.monotonic() - _stream_started_at >= _skip_after
                         ):
                             _stream_failed_slow = True
-                        if exc.partial_received:
+                        _stream_empty = exc.empty_response
+                        if exc.empty_response:
+                            logger.warning(
+                                "[LiteLLM] %s stream returned empty response (no content, not a timeout or rate limit): %s",
+                                model,
+                                safe_error,
+                            )
+                        elif exc.partial_received:
                             logger.warning(
                                 "[LiteLLM] %s stream failed after partial output, retrying non-stream for same model: %s",
                                 model,
@@ -4730,8 +4858,9 @@ none may be omitted; write missing when unconfirmed",
                     # streams). Retrying the same model non-stream then hung
                     # until the 300s stock timeout and configured fallbacks
                     # never ran. Go straight to the next fallback model.
+                    _failure_kind = "empty response" if _stream_empty else "stream failure"
                     raise RuntimeError(
-                        f"{model} stream failed slowly; skipping same-model "
+                        f"{model} stream failed slowly ({_failure_kind}); skipping same-model "
                         "non-stream retry to preserve fallback budget"
                     )
                 if _stream_failed and requested_timeout in (None, "") and not is_zhipu_glm:
@@ -5308,12 +5437,6 @@ none may be omitted; write missing when unconfirmed",
                 if pass_integrity:
                     break
                 if retry_count < max_retries:
-                    current_prompt = self._build_integrity_retry_prompt(
-                        prompt,
-                        response_text,
-                        missing_fields,
-                        report_language=report_language,
-                    )
                     retry_count += 1
                     logger.info(
                         "[LLM Integrity] Missing required fields %s, completion retry #%d",
@@ -5325,13 +5448,45 @@ none may be omitted; write missing when unconfirmed",
                         retry_progress,
                         f"{name}：报告字段不完整，正在补全重试（{retry_count}/{max_retries}）",
                     )
-                else:
-                    self._apply_placeholder_fill(result, missing_fields)
-                    logger.warning(
-                        "[LLM Integrity] Missing required fields %s, filled with placeholders (non-blocking)",
-                        missing_fields,
-                    )
-                    break
+                    if retry_count == 1:
+                        # First retry: targeted repair. Ask only for the missing
+                        # fields and merge them back, so a partial repair answer
+                        # cannot drop fields that were already valid.
+                        if self._attempt_targeted_integrity_repair(
+                            result,
+                            missing_fields,
+                            generation_config=generation_config,
+                            system_prompt=system_prompt,
+                            report_language=report_language,
+                            market_phase_context=context.get("market_phase_context"),
+                            require_phase_decision=require_phase_decision,
+                            code=code,
+                            log_name=log_name,
+                            audit_context=legacy_audit_context,
+                        ):
+                            break
+                        pass_integrity, missing_fields = self._check_content_integrity(
+                            result,
+                            require_phase_decision=require_phase_decision,
+                        )
+                        if pass_integrity:
+                            break
+                    if retry_count < max_retries:
+                        # Remaining retry budget: legacy full-regeneration retry.
+                        current_prompt = self._build_integrity_retry_prompt(
+                            prompt,
+                            response_text,
+                            missing_fields,
+                            report_language=report_language,
+                        )
+                        continue
+                self._apply_placeholder_fill(result, missing_fields)
+                logger.warning(
+                    "[LLM Integrity] integrity_mode=standard placeholder_fill applied for missing fields %s; "
+                    "report is explicitly marked as placeholder-filled",
+                    missing_fields,
+                )
+                break
 
             logger.info(
                 f"[LLM Parse] {log_name}({code}) analysis done: "
@@ -6395,69 +6550,168 @@ Output the complete Decision Dashboard in JSON format."""
         """Delegate to module-level check_content_integrity."""
         return check_content_integrity(result, require_phase_decision=require_phase_decision)
 
+    def _integrity_field_spec_lines(self, missing_fields: List[str], report_language: str = "zh") -> List[str]:
+        """Per-field requirement lines shared by complement and targeted-repair prompts."""
+        report_language = normalize_report_language(report_language)
+        if report_language in ("en", "ko"):
+            specs = {
+                "sentiment_score": "integer score from 0 to 100",
+                "operation_advice": "localized action advice",
+                "analysis_summary": "concise analysis summary",
+                "dashboard.core_conclusion.one_sentence": "one-line decision",
+                "dashboard.intelligence.risk_alerts": "risk alert list (can be empty)",
+                "dashboard.battle_plan.sniper_points.stop_loss": "stop-loss level",
+                "dashboard.phase_decision.phase_context": "public market phase summary subset",
+                "dashboard.phase_decision.action_window": "phase-aware action window",
+                "dashboard.phase_decision.immediate_action": "watch at open / wait / watch / no intraday action",
+                "dashboard.phase_decision.watch_conditions": "list of watch conditions",
+                "dashboard.phase_decision.next_check_time": "next check point or market-local time",
+                "dashboard.phase_decision.confidence_reason": "confidence rationale and data limits",
+                "dashboard.phase_decision.data_limitations": "list of phase/data quality limitations",
+            }
+        else:
+            specs = {
+                "sentiment_score": "0-100 综合评分",
+                "operation_advice": "买入/加仓/持有/减仓/卖出/观望",
+                "analysis_summary": "综合分析摘要",
+                "dashboard.core_conclusion.one_sentence": "一句话决策",
+                "dashboard.intelligence.risk_alerts": "风险警报列表（可为空数组）",
+                "dashboard.battle_plan.sniper_points.stop_loss": "止损价",
+                "dashboard.phase_decision.phase_context": "公开低敏市场阶段摘要子集",
+                "dashboard.phase_decision.action_window": "阶段化行动窗口",
+                "dashboard.phase_decision.immediate_action": "开盘关注/等待确认/观察/无盘中动作",
+                "dashboard.phase_decision.watch_conditions": "观察条件数组",
+                "dashboard.phase_decision.next_check_time": "下一次检查点或市场本地时间",
+                "dashboard.phase_decision.confidence_reason": "置信度理由与数据限制",
+                "dashboard.phase_decision.data_limitations": "阶段/数据质量限制数组",
+            }
+        return [f"- {f}: {specs[f]}" for f in missing_fields if f in specs]
+
     def _build_integrity_complement_prompt(self, missing_fields: List[str], report_language: str = "zh") -> str:
         """Build complement instruction for missing mandatory fields."""
         report_language = normalize_report_language(report_language)
         if report_language in ("en", "ko"):
-            lines = ["### Completion requirements: fill the missing mandatory fields below and output the full JSON again:"]
-            for f in missing_fields:
-                if f == "sentiment_score":
-                    lines.append("- sentiment_score: integer score from 0 to 100")
-                elif f == "operation_advice":
-                    lines.append("- operation_advice: localized action advice")
-                elif f == "analysis_summary":
-                    lines.append("- analysis_summary: concise analysis summary")
-                elif f == "dashboard.core_conclusion.one_sentence":
-                    lines.append("- dashboard.core_conclusion.one_sentence: one-line decision")
-                elif f == "dashboard.intelligence.risk_alerts":
-                    lines.append("- dashboard.intelligence.risk_alerts: risk alert list (can be empty)")
-                elif f == "dashboard.battle_plan.sniper_points.stop_loss":
-                    lines.append("- dashboard.battle_plan.sniper_points.stop_loss: stop-loss level")
-                elif f == "dashboard.phase_decision.phase_context":
-                    lines.append("- dashboard.phase_decision.phase_context: public market phase summary subset")
-                elif f == "dashboard.phase_decision.action_window":
-                    lines.append("- dashboard.phase_decision.action_window: phase-aware action window")
-                elif f == "dashboard.phase_decision.immediate_action":
-                    lines.append("- dashboard.phase_decision.immediate_action: watch at open / wait / watch / no intraday action")
-                elif f == "dashboard.phase_decision.watch_conditions":
-                    lines.append("- dashboard.phase_decision.watch_conditions: list of watch conditions")
-                elif f == "dashboard.phase_decision.next_check_time":
-                    lines.append("- dashboard.phase_decision.next_check_time: next check point or market-local time")
-                elif f == "dashboard.phase_decision.confidence_reason":
-                    lines.append("- dashboard.phase_decision.confidence_reason: confidence rationale and data limits")
-                elif f == "dashboard.phase_decision.data_limitations":
-                    lines.append("- dashboard.phase_decision.data_limitations: list of phase/data quality limitations")
-            return "\n".join(lines)
+            header = "### Completion requirements: fill the missing mandatory fields below and output the full JSON again:"
+        else:
+            header = "### 补全要求：请在上方分析基础上补充以下必填内容，并输出完整 JSON："
+        return "\n".join([header] + self._integrity_field_spec_lines(missing_fields, report_language))
 
-        lines = ["### 补全要求：请在上方分析基础上补充以下必填内容，并输出完整 JSON："]
-        for f in missing_fields:
-            if f == "sentiment_score":
-                lines.append("- sentiment_score: 0-100 综合评分")
-            elif f == "operation_advice":
-                lines.append("- operation_advice: 买入/加仓/持有/减仓/卖出/观望")
-            elif f == "analysis_summary":
-                lines.append("- analysis_summary: 综合分析摘要")
-            elif f == "dashboard.core_conclusion.one_sentence":
-                lines.append("- dashboard.core_conclusion.one_sentence: 一句话决策")
-            elif f == "dashboard.intelligence.risk_alerts":
-                lines.append("- dashboard.intelligence.risk_alerts: 风险警报列表（可为空数组）")
-            elif f == "dashboard.battle_plan.sniper_points.stop_loss":
-                lines.append("- dashboard.battle_plan.sniper_points.stop_loss: 止损价")
-            elif f == "dashboard.phase_decision.phase_context":
-                lines.append("- dashboard.phase_decision.phase_context: 公开低敏市场阶段摘要子集")
-            elif f == "dashboard.phase_decision.action_window":
-                lines.append("- dashboard.phase_decision.action_window: 阶段化行动窗口")
-            elif f == "dashboard.phase_decision.immediate_action":
-                lines.append("- dashboard.phase_decision.immediate_action: 开盘关注/等待确认/观察/无盘中动作")
-            elif f == "dashboard.phase_decision.watch_conditions":
-                lines.append("- dashboard.phase_decision.watch_conditions: 观察条件数组")
-            elif f == "dashboard.phase_decision.next_check_time":
-                lines.append("- dashboard.phase_decision.next_check_time: 下一次检查点或市场本地时间")
-            elif f == "dashboard.phase_decision.confidence_reason":
-                lines.append("- dashboard.phase_decision.confidence_reason: 置信度理由与数据限制")
-            elif f == "dashboard.phase_decision.data_limitations":
-                lines.append("- dashboard.phase_decision.data_limitations: 阶段/数据质量限制数组")
-        return "\n".join(lines)
+    def _build_integrity_repair_prompt(
+        self,
+        result: AnalysisResult,
+        missing_fields: List[str],
+        report_language: str = "zh",
+        market_phase_context: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """Compact targeted-repair prompt: ask only for the missing fields.
+
+        Unlike the legacy full-regeneration retry prompt, this carries a short
+        context summary instead of the full base prompt, and asks for a small
+        JSON object containing only the missing fields so the answer can be
+        merged back without risking the fields that were already valid.
+        """
+        report_language = normalize_report_language(report_language)
+        dash = result.dashboard if isinstance(result.dashboard, dict) else {}
+        phase_decision = dash.get("phase_decision")
+        phase_decision_json = (
+            json.dumps(phase_decision, ensure_ascii=False)
+            if isinstance(phase_decision, dict) else "{}"
+        )
+        phase_context_json = (
+            json.dumps(market_phase_context, ensure_ascii=False)[:500]
+            if isinstance(market_phase_context, dict) else "{}"
+        )
+        summary_excerpt = (result.analysis_summary or "")[:300]
+        spec_lines = "\n".join(self._integrity_field_spec_lines(missing_fields, report_language))
+        if report_language in ("en", "ko"):
+            return "\n".join([
+                "### Targeted repair task: output ONLY the missing mandatory fields listed below.",
+                f"Stock: {result.name}({result.code}); decision: {result.decision_type}; score: {result.sentiment_score}",
+                f"Analysis summary (excerpt): {summary_excerpt}",
+                f"Existing dashboard.phase_decision: {phase_decision_json}",
+                f"Market phase context: {phase_context_json}",
+                "Missing fields to provide:",
+                spec_lines,
+                "Return a single JSON object containing ONLY the missing fields above, nested at the exact dotted paths shown "
+                "(e.g. {\"dashboard\": {\"phase_decision\": {...}}}). Do not repeat the rest of the report and do not change existing conclusions.",
+            ])
+        return "\n".join([
+            "### 定向补全任务：只输出下列缺失的必填字段。",
+            f"股票：{result.name}({result.code})；决策：{result.decision_type}；评分：{result.sentiment_score}",
+            f"分析摘要（截断）：{summary_excerpt}",
+            f"已有 dashboard.phase_decision：{phase_decision_json}",
+            f"市场阶段上下文：{phase_context_json}",
+            "需要补充的缺失字段：",
+            spec_lines,
+            "请只输出一个 JSON 对象，仅包含上述缺失字段，并按给出的完整点分路径嵌套"
+            "（例如 {\"dashboard\": {\"phase_decision\": {...}}}）。不要重复输出报告其余部分，不要修改已有结论。",
+        ])
+
+    def _attempt_targeted_integrity_repair(
+        self,
+        result: AnalysisResult,
+        missing_fields: List[str],
+        *,
+        generation_config: Dict[str, Any],
+        system_prompt: Optional[str],
+        report_language: str,
+        market_phase_context: Optional[Dict[str, Any]],
+        require_phase_decision: bool,
+        code: str,
+        log_name: str,
+        audit_context: Optional[Dict[str, Any]],
+    ) -> bool:
+        """Ask the model only for the missing fields, merge back, re-validate.
+
+        Returns True when the merged result passes the integrity check. On any
+        call/parse failure the original result is kept and False is returned;
+        valid merged fields are retained either way.
+        """
+        repair_prompt = self._build_integrity_repair_prompt(
+            result,
+            missing_fields,
+            report_language=report_language,
+            market_phase_context=market_phase_context,
+        )
+        try:
+            with _usage_recording_scope("analysis", stock_code=code) as usage_scope:
+                try:
+                    repair_text, repair_model, repair_usage = self._call_litellm(
+                        repair_prompt,
+                        generation_config,
+                        system_prompt=system_prompt,
+                        audit_context=audit_context,
+                    )
+                except _AllModelsFailedError as exc:
+                    if exc.last_response_text is None:
+                        raise
+                    repair_text = exc.last_response_text
+                    repair_model = exc.last_model
+                    repair_usage = exc.last_usage
+                if usage_scope.persisted_count == 0:
+                    usage_scope.record(repair_usage, repair_model or "")
+            _json_str, repair_data = self._extract_analysis_json_object(repair_text)
+        except Exception as exc:
+            safe_error = self._sanitize_hermes_exception_text(exc)
+            logger.warning(
+                "[LLM Integrity] %s(%s): targeted repair call failed, keeping original result: %s",
+                log_name, code, safe_error,
+            )
+            return False
+        applied = merge_integrity_repair(result, repair_data, missing_fields)
+        logger.info(
+            "[LLM Integrity] %s(%s): targeted repair merged fields %s",
+            log_name, code, applied,
+        )
+        pass_integrity, still_missing = self._check_content_integrity(
+            result, require_phase_decision=require_phase_decision,
+        )
+        if not pass_integrity:
+            logger.warning(
+                "[LLM Integrity] %s(%s): targeted repair incomplete, still missing %s",
+                log_name, code, still_missing,
+            )
+        return pass_integrity
 
     def _build_integrity_retry_prompt(
         self,

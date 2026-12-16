@@ -2753,6 +2753,8 @@ class TestAnalyzerGenerateText:
         ]
 
     def test_analyze_integrity_retry_keeps_progress_monotonic(self):
+        """First integrity retry is a targeted repair: the repair answer is
+        merged back (no second full parse), and progress stays monotonic."""
         analyzer = self._make_analyzer()
         analyzer._config_override = SimpleNamespace(
             gemini_request_delay=0,
@@ -2774,14 +2776,6 @@ class TestAnalyzerGenerateText:
             operation_advice="持有",
             analysis_summary="首轮结果",
         )
-        second_result = AnalysisResult(
-            code="600519",
-            name="贵州茅台",
-            sentiment_score=82,
-            trend_prediction="看多",
-            operation_advice="持有",
-            analysis_summary="补全后结果",
-        )
 
         with patch.object(analyzer, "is_available", return_value=True), \
              patch.object(analyzer, "_get_analysis_system_prompt", return_value="system"), \
@@ -2791,17 +2785,17 @@ class TestAnalyzerGenerateText:
                  "_call_litellm",
                  side_effect=[
                      ("first response", "model-a", {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3}),
-                     ("second response", "model-a", {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3}),
+                     ('{"analysis_summary": "补全后结果"}', "model-a", {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3}),
                  ],
-             ), \
-             patch.object(analyzer, "_parse_response", side_effect=[first_result, second_result]), \
+             ) as mock_call, \
+             patch.object(analyzer, "_parse_response", side_effect=[first_result]) as mock_parse, \
              patch.object(analyzer, "_build_market_snapshot", return_value={}), \
              patch.object(
                  analyzer,
                  "_check_content_integrity",
                  side_effect=[(False, ["analysis_summary"]), (True, [])],
              ), \
-             patch.object(analyzer, "_build_integrity_retry_prompt", return_value="retry prompt"), \
+             patch.object(analyzer, "_build_integrity_retry_prompt", return_value="retry prompt") as mock_legacy_prompt, \
              patch("src.analyzer.persist_llm_usage"):
             result = analyzer.analyze(
                 {"code": "600519", "stock_name": "贵州茅台"},
@@ -2809,9 +2803,18 @@ class TestAnalyzerGenerateText:
             )
 
         assert result.analysis_summary == "补全后结果"
-        assert [progress for progress, _ in progress_updates] == [68, 93, 94, 95]
+        assert [progress for progress, _ in progress_updates] == [68, 93, 94]
         assert "补全重试" in progress_updates[2][1]
-        assert "解析 JSON" in progress_updates[3][1]
+        progresses = [progress for progress, _ in progress_updates]
+        assert progresses == sorted(progresses)
+        # Targeted repair: one full parse, one compact repair call, no legacy
+        # full-regeneration retry prompt on the first retry.
+        assert mock_parse.call_count == 1
+        assert mock_call.call_count == 2
+        repair_prompt = mock_call.call_args_list[1].args[0]
+        assert "定向补全" in repair_prompt
+        assert "analysis_summary" in repair_prompt
+        mock_legacy_prompt.assert_not_called()
 
     def test_analyze_persists_provider_usage_from_private_stream_hidden_usage_best_effort(self):
         analyzer = self._make_analyzer()
@@ -3152,9 +3155,10 @@ class TestAnalyzerGenerateText:
         """When all models return non-JSON, analyze() must still run integrity
         checks, placeholder fill, and persist_llm_usage — no early return.
 
-        With report_integrity_retry=1, the retry loop runs once (re-prompting
-        with complement instructions); when that also yields invalid JSON the
-        exhausted-retries path fires placeholder fill.
+        With report_integrity_retry=1, the first retry is a targeted repair
+        call; when that also yields invalid JSON the exhausted-retries path
+        fires placeholder fill. The repair path merges into the parsed result
+        instead of re-parsing, so _parse_response runs only once.
         """
         from src.analyzer import AnalysisResult, _AllModelsFailedError
 
@@ -3212,8 +3216,9 @@ class TestAnalyzerGenerateText:
         # _call_litellm called twice: initial + 1 retry
         assert mock_call.call_count == 2
 
-        # _parse_response called twice (initial + retry)
-        assert mock_parse.call_count == 2
+        # _parse_response called once: the targeted-repair retry merges into
+        # the parsed result instead of re-parsing a full response.
+        assert mock_parse.call_count == 1
         mock_parse.assert_called_with("这不是 JSON，而是纯文本分析结果", "600519", "贵州茅台")
 
         # Placeholder fill was applied after retry exhaustion

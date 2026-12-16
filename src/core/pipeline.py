@@ -2295,9 +2295,9 @@ class StockAnalysisPipeline:
                 )
                 if not pass_integrity:
                     apply_placeholder_fill(result, missing)
-                    logger.info(
-                        "[LLM Integrity] integrity_mode=agent_weak missing required fields %s, "
-                        "filled with placeholders",
+                    logger.warning(
+                        "[LLM Integrity] integrity_mode=agent_weak placeholder_fill applied for missing required fields %s; "
+                        "report is explicitly marked as placeholder-filled",
                         missing,
                     )
             # chip_structure fallback (Issue #589), before save_analysis_history

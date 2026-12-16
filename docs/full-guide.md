@@ -124,7 +124,7 @@ daily_stock_analysis/
 | `REPORT_TEMPLATES_DIR` | Jinja2 模板目录（相对项目根，默认 `templates`） | 可选 |
 | `REPORT_RENDERER_ENABLED` | 启用 Jinja2 模板渲染（默认 `false`，保证零回归） | 可选 |
 | `REPORT_INTEGRITY_ENABLED` | 启用报告完整性校验，缺失必填字段时重试或占位补全（默认 `true`） | 可选 |
-| `REPORT_INTEGRITY_RETRY` | 完整性校验重试次数（默认 `1`，`0` 表示仅占位不重试） | 可选 |
+| `REPORT_INTEGRITY_RETRY` | 完整性校验重试次数（默认 `1`，`0` 表示仅占位不重试）。首次重试为「定向修复」：只点名缺失字段并要求小 JSON，合并回原结果后重新校验；次数 ≥2 时后续重试沿用整体 JSON 补全。重试耗尽仍缺失的字段用占位符填充，并在报告个股小节（红色「占位符填充」标记 + 完整性提示）与日志中显式标注 | 可选 |
 | `REPORT_HISTORY_COMPARE_N` | 历史信号对比条数，`0` 关闭（默认），`>0` 启用 | 可选 |
 | `ANALYSIS_DELAY` | 个股分析和大盘分析之间的延迟（秒），避免API限流，如 `10` | 可选 |
 | `SAVE_CONTEXT_SNAPSHOT` | 是否保存分析历史 `context_snapshot`，默认 `true`；设为 `false` 或使用 `--no-context-snapshot` 时不持久化整份上下文快照 | 可选 |
@@ -1187,6 +1187,8 @@ Issue #1742 在个股分析报告的 `dashboard.signal_attribution` 中新增信
 - 值裁剪到 [0, 100] 范围
 
 `signal_attribution` 是可选展示字段（非必填）。缺失不会失败完整性检查，也不会写入 `missing` 列表或触发补全 prompt；存在时会被归一化并在支持的报告路径展示。
+
+完整性重试采用「定向修复」：首次重试只发送上下文摘要与缺失字段点名清单，要求模型输出仅含缺失字段的小 JSON，按字段路径合并回原结果并重新校验（已有有效字段不会被覆盖）；合并失败或仍缺失且重试预算耗尽时才填充占位符。占位符填充不再静默：个股标题追加红色「占位符填充」标记，标题下方的完整性提示列出占位字段，日志输出含 `placeholder_fill applied` 的 WARNING。空响应（流正常结束但无内容）与超时/限速在日志中分开标注；快速失败（默认 <45s，`LLM_STREAM_SLOW_FAILURE_SKIP_RETRY_SECONDS`）的空响应会做一次同模型非流式重试，慢速失败的空响应直接切换回退模型以保护单股时间预算。
 
 #### 告警、持仓和历史联动（Issue #1386 P6）
 

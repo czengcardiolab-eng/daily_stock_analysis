@@ -122,7 +122,7 @@ Go to your forked repo → `Settings` → `Secrets and variables` → `Actions` 
 | `REPORT_TEMPLATES_DIR` | Jinja2 template directory (relative to project root, default `templates`) | Optional |
 | `REPORT_RENDERER_ENABLED` | Enable Jinja2 template rendering (default `false`, zero regression) | Optional |
 | `REPORT_INTEGRITY_ENABLED` | Enable report integrity checks, retry or placeholder on missing fields (default `true`) | Optional |
-| `REPORT_INTEGRITY_RETRY` | Integrity retry count (default `1`, `0` = placeholder only) | Optional |
+| `REPORT_INTEGRITY_RETRY` | Integrity retry count (default `1`, `0` = placeholder only). The first retry is a targeted repair: it names only the missing fields, asks for a small JSON and merges it back into the original result before re-validation; with count >= 2 later retries use the legacy full-JSON completion. Fields still missing after retries are placeholder-filled and explicitly marked in the per-stock report section (red "Placeholder-filled" tag + integrity notice) and in logs | Optional |
 | `REPORT_HISTORY_COMPARE_N` | History signal comparison count, `0` off (default), `>0` enable | Optional |
 | `ANALYSIS_DELAY` | Delay between stock analysis and market review (seconds) to avoid API rate limits, e.g., `10` | Optional |
 | `SAVE_CONTEXT_SNAPSHOT` | Whether to persist analysis-history `context_snapshot`; defaults to `true`. Set to `false` or use `--no-context-snapshot` to stop persisting the full snapshot | Optional |
@@ -1055,6 +1055,8 @@ Normalization functions are explicitly called in `_parse_response()` and `parse_
 - Values are clamped to [0, 100]
 
 `signal_attribution` is an optional display field, not a required integrity field. Missing it does not fail integrity checks, is not recorded in the `missing` list, and does not trigger a completion prompt; when present, it is normalized and rendered by supported report paths.
+
+Integrity retries use a targeted repair: the first retry sends only a context summary plus the named list of missing fields, asks the model for a small JSON containing just those fields, merges them back into the original result by field path and re-validates (existing valid fields are never overwritten). Placeholders are filled only when the merge fails or fields remain missing after the retry budget is exhausted. Placeholder filling is no longer silent: the per-stock heading gets a red "Placeholder-filled" tag, an integrity notice below the heading lists the placeholder fields, and logs emit a WARNING containing `placeholder_fill applied`. Empty responses (stream completed with no content) are logged separately from timeouts/rate limits; a fast empty failure (default <45s, `LLM_STREAM_SLOW_FAILURE_SKIP_RETRY_SECONDS`) gets one same-model non-stream retry, while a slow empty failure goes straight to the fallback model to preserve the per-stock time budget.
 
 ### Alerts, Portfolio, and History Linkage (Issue #1386 P6)
 
