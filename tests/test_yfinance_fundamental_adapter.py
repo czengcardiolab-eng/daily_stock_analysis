@@ -229,7 +229,9 @@ class TestYfinanceFundamentalAdapter(unittest.TestCase):
         self.assertAlmostEqual(growth["net_profit_yoy"], 19.3, places=1)
 
     def test_hk_stock_splits_financial_vs_dividend_currency(self) -> None:
-        """HK ADRs typically report financialCurrency=CNY but pay dividends in HKD."""
+        """A5 (D5): detected dividend currency (CNY) differs from the trading
+        currency (HKD) -> keep the ACTUAL dividend label, flag the mismatch,
+        and do NOT compute a cross-currency yield."""
         info = {
             "financialCurrency": "CNY",
             "currency": "HKD",
@@ -257,9 +259,12 @@ class TestYfinanceFundamentalAdapter(unittest.TestCase):
         self.assertEqual(fr["currency"], "CNY", "financial report must remain in financialCurrency")
 
         div = bundle["earnings"]["dividend"]
-        self.assertEqual(div["currency"], "HKD", "dividends must use trading currency, not financialCurrency")
-        # TTM yield computed in HKD: 2.0 / 100.0 * 100 = 2.0%; must NOT be cross-currency mix.
-        self.assertAlmostEqual(div["ttm_dividend_yield_pct"], 2.0, places=4)
+        self.assertEqual(div["currency"], "CNY", "dividends keep their detected actual currency")
+        self.assertIs(div["currency_mismatch"], True)
+        self.assertEqual(div["dividend_currency"], "CNY")
+        self.assertEqual(div["price_currency"], "HKD")
+        self.assertIn("dividends:currency_mismatch:CNY/HKD", bundle["errors"])
+        self.assertNotIn("ttm_dividend_yield_pct", div, "no cross-currency yield on mismatch")
         self.assertAlmostEqual(div["ttm_cash_dividend_per_share"], 2.0, places=4)
 
     def test_ttm_yield_falls_back_to_info_when_ttm_cash_absent(self) -> None:

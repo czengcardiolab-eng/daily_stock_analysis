@@ -547,9 +547,14 @@ class TestLongbridgeFetcherMocked(unittest.TestCase):
         self.assertAlmostEqual(quote.turnover_rate, vol / 16000000000 * 100, places=3)
 
     def test_realtime_quote_with_volume_ratio(self):
-        """Verify volume_ratio calculation from history."""
+        """D0-4: volume_ratio = last completed daily volume / avg(5 older bars).
+
+        The quote's partial-day cumulative volume must NOT be the numerator
+        (premarket partial sessions produced 0.01-0.04 ratios). Six candles
+        are required: the newest completed bar is the numerator.
+        """
         import types
-        from datetime import date as dt_date, timedelta
+        from datetime import date as dt_date, datetime, timedelta, timezone
 
         # Mock longbridge.openapi module so the internal import succeeds
         mock_lb_module = types.ModuleType("longbridge")
@@ -561,25 +566,29 @@ class TestLongbridgeFetcherMocked(unittest.TestCase):
             "longbridge.openapi": mock_lb_openapi,
         }):
             fetcher, ctx = self._make_fetcher_with_mock_ctx()
-            ctx.quote.return_value = [self._make_mock_quote(volume=50000000)]
+            # Partial-day quote volume: must not feed the ratio numerator.
+            ctx.quote.return_value = [self._make_mock_quote(volume=2000000)]
             ctx.static_info.return_value = [self._make_mock_static()]
 
             base = dt_date.today() - timedelta(days=6)
+            volumes = [40000000, 38000000, 42000000, 41000000, 39000000, 50000000]
             mock_candles = []
-            for i, vol in enumerate([40000000, 38000000, 42000000, 41000000, 39000000]):
+            for i, vol in enumerate(volumes):
                 c = MagicMock()
                 c.volume = vol
-                past_date = base + timedelta(days=i)
+                day = base + timedelta(days=i)
                 c.timestamp = MagicMock()
-                c.timestamp.date.return_value = past_date
+                c.timestamp.timestamp.return_value = datetime(
+                    day.year, day.month, day.day, tzinfo=timezone.utc
+                ).timestamp()
                 mock_candles.append(c)
             ctx.history_candlesticks_by_offset.return_value = mock_candles
 
             quote = fetcher.get_realtime_quote("AAPL")
 
         self.assertIsNotNone(quote)
-        avg_vol = (40000000 + 38000000 + 42000000 + 41000000 + 39000000) / 5
-        expected_ratio = round(50000000 / avg_vol, 2)
+        avg_vol = sum(volumes[:5]) / 5
+        expected_ratio = round(volumes[5] / avg_vol, 2)
         self.assertEqual(quote.volume_ratio, expected_ratio)
 
     def test_volume_ratio_history_candlesticks_by_offset_arg_order(self):

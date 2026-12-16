@@ -542,7 +542,7 @@ class TestReportRenderer(unittest.TestCase):
         self.assertIn("| 2026-03-20 09:30 | 0 | 止损 \\| 减仓 立即执行 | 弱势 \\| 破位 |", out)
         self.assertIn("| 🆕 **空仓者** | 分批低吸 \\| 等待放量 不宜追高 |", out)
         self.assertIn("| 盘中 \\| 尾盘 | 观望 等待突破 | 14:30 |", out)
-        self.assertIn("| 🎯 理想买入点 | 10.5 \\| 10.8 分批吸纳 |", out)
+        self.assertIn("| 🎯 理想买入点 | 10.80 |", out)
         self.assertIn("| 10.90 | 0 | 0 | ak \\| em v2 |", out)
 
         table_lines = [line for line in out.splitlines() if line.startswith("|")]
@@ -586,7 +586,9 @@ class TestReportRenderer(unittest.TestCase):
                 self.assertNotIn("继续持有", out)
 
     def test_preserves_already_escaped_pipes_without_double_escaping(self) -> None:
-        """Existing escaped \\| in cells and sniper values must not become \\\\|."""
+        """Existing escaped \\| in advice cells must not become \\\\|; sniper
+        values are normalized to numeric prices (70a7a62b), dropping model
+        annotation text instead of passing raw pipes through."""
         r = _make_result(
             dashboard={
                 "core_conclusion": {
@@ -605,8 +607,8 @@ class TestReportRenderer(unittest.TestCase):
         )
         out = render("markdown", [r], summary_only=False)
         self.assertIsNotNone(out)
-        self.assertIn("| 🛑 止损位 | 100 \\| 跌破即退出 |", out)
-        self.assertNotIn("100 \\\\| 跌破即退出", out)
+        self.assertIn("| 🛑 止损位 | 100.00 |", out)
+        self.assertNotIn("跌破即退出", out)
         self.assertIn("| 🆕 **空仓者** | 分批 \\| 轻仓 |", out)
         self.assertNotIn("分批 \\\\| 轻仓", out)
 

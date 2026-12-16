@@ -108,7 +108,7 @@ def test_pipeline_excludes_intraday_bar_before_close_and_refetches_after_close(t
         ok_pre, err_pre = pipeline.fetch_and_save_stock_data("7203.T", current_time=pre_close_jst)
         assert (ok_pre, err_pre) == (True, None)
         pipeline.fetcher_manager.get_daily_data.assert_called_once_with(
-            "7203.T", end_date="2026-11-24", days=30
+            "7203.T", end_date="2026-11-24", days=90
         )
         assert db.has_today_data("7203.T", date(2026, 11, 24)) is True
         assert db.has_today_data("7203.T", date(2026, 11, 25)) is False

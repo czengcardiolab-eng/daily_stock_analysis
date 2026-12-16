@@ -780,7 +780,7 @@ class PipelineBatchFailureIsolationTestCase(unittest.TestCase):
         # unsupported target was removed from every provider request first.
         supported_codes = codes[1:]
         pipeline.fetcher_manager.prefetch_daily_klines.assert_called_once_with(
-            supported_codes, days=30
+            supported_codes, days=90
         )
         pipeline.fetcher_manager.prefetch_realtime_quotes.assert_called_once_with(
             supported_codes
