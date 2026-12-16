@@ -507,6 +507,122 @@ def trim_news_context_to_budget(news_context: str, max_tokens: int) -> str:
     return text
 
 
+# Groq free-tier ITPM is 7000 input tokens/minute; 6500 leaves ~500 tokens
+# of headroom for estimator error. The cap is a Groq quota constraint, not
+# a model context-window limit, so it must not apply to other primaries.
+_GROQ_PROMPT_TOKEN_BUDGET = 6500
+# Other primaries (e.g. Cloudflare Workers AI) have no per-request input
+# quota. 12000 is ~1.5x the fattest prompt observed in production (~8K est
+# tokens, run #39), so real prompts keep all news, while pathological
+# growth is still bounded to protect the per-model attempt timeout.
+_NON_GROQ_PROMPT_TOKEN_BUDGET = 12000
+
+
+def _is_groq_route(model: str, model_list: Optional[List[Dict[str, Any]]] = None) -> bool:
+    """True for Groq routes (groq/ prefix or api.groq.com endpoint).
+
+    Groq channels are configured as openai/<model> against api.groq.com,
+    so the provider namespace alone (``openai``) does not identify them.
+    """
+    model = str(model or "").strip()
+    if model.lower().startswith("groq/"):
+        return True
+    for entry in model_list or []:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("model_name") or "").strip() != model:
+            continue
+        params = entry.get("litellm_params") or {}
+        base = str(params.get("api_base") or params.get("base_url") or "").lower()
+        wire = str(params.get("model") or "").strip().lower()
+        if "api.groq.com" in base or wire.startswith("groq/"):
+            return True
+    return False
+
+
+def resolve_prompt_token_budget(config: Any, stock_code: str = "") -> int:
+    """Tier the prompt input-token budget by the effective primary model.
+
+    An explicit LLM_PROMPT_TOKEN_BUDGET overrides every route (0 disables
+    the guard). Unset: Groq primaries keep the 6500 free-tier ITPM guard;
+    other primaries (e.g. Cloudflare Workers AI) have no per-request input
+    quota and use a relaxed 12000 ceiling that keeps news intact for real
+    prompts while bounding pathological growth.
+    Fallback models are not tiered: an over-limit prompt reaching a Groq
+    fallback is rejected and the existing fallback chain continues.
+    """
+    explicit = getattr(config, "llm_prompt_token_budget", None)
+    if explicit is not None:
+        return int(explicit)
+    routes = getattr(config, "llm_model_routes", {}) or {}
+    chain = routes.get(str(stock_code or "").upper()) or []
+    primary = next((m for m in chain if m), "") or getattr(config, "litellm_model", "") or ""
+    if _is_groq_route(primary, getattr(config, "llm_model_list", None)):
+        return _GROQ_PROMPT_TOKEN_BUDGET
+    return _NON_GROQ_PROMPT_TOKEN_BUDGET
+
+
+def _major_events_floor_tokens(news_context: str) -> int:
+    """Estimated tokens of header + all 📌 major-events sections.
+
+    This is the news-trim floor: the major-events section must survive
+    even when system+technical content alone exceeds the budget.
+    """
+    header, sections = _split_news_sections(news_context)
+    major_text = "".join(t for m, t in sections if m == "📌")
+    if not major_text:
+        return 0
+    return estimate_prompt_tokens(header + major_text)
+
+
+def enforce_prompt_token_budget(
+    system_prompt: str,
+    prompt: str,
+    news_context: str,
+    budget: int,
+    *,
+    code: str = "",
+    rebuild_prompt: Callable[[str], str],
+) -> str:
+    """Trim news context so system+user fits budget; keep major events.
+
+    Returns the (possibly rebuilt) prompt. budget <= 0 disables the guard.
+    The 📌 major-events section is never trimmed away: when system+
+    technical content alone exceeds the budget, other news sections are
+    dropped and major events are kept intact with a warning logged.
+    """
+    if budget <= 0 or not news_context:
+        return prompt
+    est = estimate_prompt_tokens(system_prompt) + estimate_prompt_tokens(prompt)
+    if est <= budget:
+        return prompt
+    news_est = estimate_prompt_tokens(news_context)
+    base_est = est - news_est
+    floor = _major_events_floor_tokens(news_context)
+    allowed_news = max(floor, news_est - (est - budget))
+    if base_est > budget:
+        logger.warning(
+            "[LLM Prompt Budget] %s system+technical content alone estimated %s tokens "
+            "> budget %s; keeping major-events section intact and dropping other news",
+            code, base_est, budget,
+        )
+    trimmed_news = trim_news_context_to_budget(news_context, allowed_news)
+    logger.warning(
+        "[LLM Prompt Budget] %s estimated %s tokens > budget %s; "
+        "trimming news context %s -> %s est tokens",
+        code, est, budget, news_est, estimate_prompt_tokens(trimmed_news),
+    )
+    prompt = rebuild_prompt(trimmed_news)
+    est_after = estimate_prompt_tokens(system_prompt) + estimate_prompt_tokens(prompt)
+    if est_after > budget:
+        logger.warning(
+            "[LLM Prompt Budget] %s still estimated %s tokens > budget %s "
+            "after news trim; primary model may reject, fallback chain will handle",
+            code, est_after, budget,
+        )
+    return prompt
+
+
 from src.utils.data_processing import normalize_report_signal_attribution
 
 
@@ -5144,35 +5260,23 @@ none may be omitted; write missing when unconfirmed",
                 report_language=report_language,
                 analysis_context_pack_summary=analysis_context_pack_summary,
             )
-            # Prompt token budget: keep system+user under the primary
-            # model's per-request input cap (Groq free tier: 7000).
-            _budget = int(getattr(config, "llm_prompt_token_budget", 6500) or 0)
-            if _budget > 0 and news_context:
-                _est = estimate_prompt_tokens(system_prompt) + estimate_prompt_tokens(prompt)
-                if _est > _budget:
-                    _news_est = estimate_prompt_tokens(news_context)
-                    _allowed_news = max(0, _news_est - (_est - _budget))
-                    _trimmed_news = trim_news_context_to_budget(news_context, _allowed_news)
-                    logger.warning(
-                        "[LLM Prompt Budget] %s estimated %s tokens > budget %s; "
-                        "trimming news context %s -> %s est tokens",
-                        code, _est, _budget, _news_est,
-                        estimate_prompt_tokens(_trimmed_news),
-                    )
-                    prompt = self._format_prompt(
-                        context,
-                        name,
-                        _trimmed_news,
-                        report_language=report_language,
-                        analysis_context_pack_summary=analysis_context_pack_summary,
-                    )
-                    _est_after = estimate_prompt_tokens(system_prompt) + estimate_prompt_tokens(prompt)
-                    if _est_after > _budget:
-                        logger.warning(
-                            "[LLM Prompt Budget] %s still estimated %s tokens > budget %s "
-                            "after news trim; primary model may reject, fallback chain will handle",
-                            code, _est_after, _budget,
-                        )
+            # Prompt token budget: tiered by the effective primary model
+            # (Groq free tier keeps the 6500 ITPM guard; Cloudflare and
+            # other quota-free primaries use a relaxed 12000 ceiling).
+            prompt = enforce_prompt_token_budget(
+                system_prompt,
+                prompt,
+                news_context,
+                resolve_prompt_token_budget(config, code),
+                code=code,
+                rebuild_prompt=lambda trimmed_news: self._format_prompt(
+                    context,
+                    name,
+                    trimmed_news,
+                    report_language=report_language,
+                    analysis_context_pack_summary=analysis_context_pack_summary,
+                ),
+            )
             legacy_audit_context = {
                 "language": report_language,
                 "market_group": _legacy_market_group(code),

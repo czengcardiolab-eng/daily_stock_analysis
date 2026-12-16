@@ -183,6 +183,7 @@ AGENT_BACKEND=auto                          # 问股 Agent 仅支持 auto | lite
 - **严格 `temperature` 自动适配**：`LLM_TEMPERATURE`（默认 `0.7`）不会在 `.env` 中被改写；运行时自动为 `kimi-k2.6` 适配 `1.0`/`0.6`、为 `GPT-5`/`GPT-6`/`o` 系列及 `Claude 5+` 省略 `temperature`（含 YAML 部署级默认 `temperature`，混合供应商共享别名回退到普通模型时仍保留调用温度），遇上游明确的参数不支持/弃用报错（如 `temperature`、`top_k`）会在当前请求内自动修复重试一次。
 - **决策调用温度**：`LLM_DECISION_TEMPERATURE`（默认 `0.1`）用于评分/决策类 LLM 调用，温度更低、输出更确定；非决策调用仍使用 `LLM_TEMPERATURE`。
 - **智谱 GLM 流式与尝试超时**：GLM 默认非流式（`LLM_ZHIPU_STREAM=false`）、单次尝试超时 `LLM_ZHIPU_TIMEOUT_SECONDS=90`，挂起即进入 `LITELLM_FALLBACK_MODELS`；通用单模型尝试超时 `LLM_MODEL_ATTEMPT_TIMEOUT_SECONDS=180`；流式失败已耗时超 `LLM_STREAM_SLOW_FAILURE_SKIP_RETRY_SECONDS=45` 时跳过同模型非流式重试直接回退；快速流式失败后的非流式重试上限 `LLM_NONSTREAM_RETRY_TIMEOUT_SECONDS=150`。设为 `0` 可关闭对应超时/跳过。
+- **Prompt 输入 token 预算按主力分档**：`LLM_PROMPT_TOKEN_BUDGET` 留空时按实际主力模型自动分档——Groq 路由（`groq/` 前缀或 `api.groq.com` 端点，含 `LLM_MODEL_ROUTES` 每股路由）用 `6500`（免费档 7000 ITPM 上限留估算余量）；Cloudflare Workers AI 等无单请求输入配额的主力用 `12000` 宽松上限（实测最肥 prompt 约 8K 估算 token，正常保留全部新闻，同时防病态变肥加重单模型超时）。超预算先裁低价值新闻段、近30天重大事件段永不裁没。显式设置整数对所有主力生效，`0` 关闭守卫。守卫只作用于主力请求：回退到 Groq 时超限 prompt 被拒后继续走既有回退链，不做二次裁剪。
 - **Usage HMAC 与 Prompt Cache**（可选）：`LLM_USAGE_HMAC_SECRET`（留空自动生成本地 `.llm_usage_hmac_secret`）、`LLM_PROMPT_CACHE_TELEMETRY_ENABLED=true`、`LLM_PROMPT_CACHE_HINTS_ENABLED=false`、`LLM_PROMPT_CACHE_DIAGNOSTICS_LEVEL=off`。
 
 ### 问股可见对话上下文压缩

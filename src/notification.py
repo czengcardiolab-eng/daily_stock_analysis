@@ -2551,8 +2551,9 @@ class NotificationService(
         Rendered from the deterministic search layer, not LLM text: the
         prompt's news-window compliance rule bars >3-day items from
         latest_news/risk_alerts, so major events previously reached the
-        prompt but never the report. Empty/unsearched coverage is labelled
-        unverified — 查不到 != 没有.
+        prompt but never the report. A coverage status line is always
+        rendered: verified/unverified alongside listed items, verified-
+        none or unverified when empty — 查不到 != 没有.
         """
         ctx = getattr(result, "major_events_context", None)
         if not isinstance(ctx, dict):
@@ -2565,18 +2566,29 @@ class NotificationService(
                           "read as 'no major events'.")
             verified_none = ("Searched the last 30 days for M&A / short-seller "
                              "/ rating events; none found (coverage verified).")
+            verified_items = ("Search coverage verified (last 30 days: "
+                              "M&A / short-seller / ratings).")
+            unverified_items = ("⚠️ Major events listed, but 30-day search "
+                                "coverage is unverified; the list may be "
+                                "incomplete.")
         elif report_language == "ko":
             heading = "📌 최근 30일 주요 이벤트 (M&A/공매도/등급)"
             unverified = ("⚠️ 주요 이벤트 검색 결과가 없거나 실행되지 않았습니다. "
                           "30일 커버리지는 미검증이며 '주요 이벤트 없음'으로 "
                           "해석하면 안 됩니다.")
             verified_none = "최근 30일 M&A/공매도/등급 이벤트를 검색했으나 발견되지 않았습니다(커버리지 검증됨)."
+            verified_items = "검색 커버리지 검증됨(최근 30일 M&A/공매도/등급)."
+            unverified_items = ("⚠️ 주요 이벤트가 표시되었지만 30일 검색 커버리지는 "
+                                "미검증이며 목록이 완전하지 않을 수 있습니다.")
         else:
             heading = "📌 近30天重大事件（并购/做空/评级）"
             unverified = ("⚠️ 近30天重大事件排查覆盖度未验证（搜索返回0条、"
                           "失败或未执行），不可视为无重大事件。")
             verified_none = ("已排查近30天并购/做空/评级，未发现此类重大事件"
                              "（搜索覆盖已验证）。")
+            verified_items = "搜索覆盖已验证（近30天并购/做空/评级）。"
+            unverified_items = ("⚠️ 已列出部分重大事件，但近30天搜索覆盖度未验证，"
+                                "列表可能不完整。")
         lines.extend([f"### {heading}", ""])
         if items:
             for item in items[:4]:
@@ -2588,6 +2600,8 @@ class NotificationService(
                 date = str(item.get("published_date") or "").strip()
                 lines.append(f"- {date + ' ' if date else ''}{title}")
             lines.append("")
+            status = verified_items if ctx.get("coverage_verified") else unverified_items
+            lines.extend([f"> {status}", ""])
         elif ctx.get("coverage_verified"):
             lines.extend([f"> {verified_none}", ""])
         else:

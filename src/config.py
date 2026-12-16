@@ -1368,13 +1368,17 @@ class Config:
     # Timeout cap for the same-model non-stream retry after a fast stream
     # failure (LLM_NONSTREAM_RETRY_TIMEOUT_SECONDS; 0 disables).
     llm_nonstream_retry_timeout_seconds: float = 150.0
-    # Prompt input-token budget (LLM_PROMPT_TOKEN_BUDGET); 0 disables.
-    # Groq free-tier qwen3.8-27b rejects requests over 7000 input tokens
-    # per minute outright (2026-12-16 run #39: CRWD 7870 / SKHY 7640
-    # tokens rejected, both stocks dropped). Keep estimated system+user
-    # prompt under 6500 so the primary model accepts the request; the
-    # analyzer trims news sections (major events last) to fit.
-    llm_prompt_token_budget: int = 6500
+    # Prompt input-token budget (LLM_PROMPT_TOKEN_BUDGET). None = auto:
+    # tier by the effective primary model — Groq routes keep the 6500
+    # free-tier guard (7000 ITPM cap; 2026-12-16 run #39: CRWD 7870 /
+    # SKHY 7640 rejected, both stocks dropped), while primaries without
+    # a per-request input quota (e.g. Cloudflare Workers AI) use a relaxed
+    # 12000 ceiling: real prompts keep all news, pathological growth is
+    # still bounded to protect the per-model attempt timeout. An explicit
+    # integer overrides the tier for every primary; 0 disables the guard.
+    # The analyzer trims news sections (major events last, never dropped
+    # whole) to fit the resolved budget.
+    llm_prompt_token_budget: Optional[int] = None
     # B1: US daily bars primary source. "longbridge" (default) routes US
     # equity/ETF daily bars to Longbridge first with a Yfinance cross-check;
     # "alpaca" preserves the legacy Alpaca-first routing.
@@ -2363,11 +2367,18 @@ class Config:
                 field_name="LLM_ZHIPU_TIMEOUT_SECONDS",
                 minimum=0.0,
             ),
-            llm_prompt_token_budget=parse_env_int(
-                os.getenv("LLM_PROMPT_TOKEN_BUDGET"),
-                default=6500,
-                field_name="LLM_PROMPT_TOKEN_BUDGET",
-                minimum=0,
+            # Unset/blank = None (auto tier by primary model in analyzer);
+            # an explicit value overrides every route, invalid values fall
+            # back to the conservative Groq-safe 6500 with a warning.
+            llm_prompt_token_budget=(
+                parse_env_int(
+                    os.getenv("LLM_PROMPT_TOKEN_BUDGET"),
+                    default=6500,
+                    field_name="LLM_PROMPT_TOKEN_BUDGET",
+                    minimum=0,
+                )
+                if str(os.getenv("LLM_PROMPT_TOKEN_BUDGET") or "").strip()
+                else None
             ),
             llm_model_attempt_timeout_seconds=parse_env_float(
                 os.getenv("LLM_MODEL_ATTEMPT_TIMEOUT_SECONDS"),
