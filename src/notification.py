@@ -2563,15 +2563,20 @@ class NotificationService(
             unverified = ("⚠️ Major-event search returned nothing or was not "
                           "run; 30-day coverage is unverified and must NOT be "
                           "read as 'no major events'.")
+            verified_none = ("Searched the last 30 days for M&A / short-seller "
+                             "/ rating events; none found (coverage verified).")
         elif report_language == "ko":
             heading = "📌 최근 30일 주요 이벤트 (M&A/공매도/등급)"
             unverified = ("⚠️ 주요 이벤트 검색 결과가 없거나 실행되지 않았습니다. "
                           "30일 커버리지는 미검증이며 '주요 이벤트 없음'으로 "
                           "해석하면 안 됩니다.")
+            verified_none = "최근 30일 M&A/공매도/등급 이벤트를 검색했으나 발견되지 않았습니다(커버리지 검증됨)."
         else:
             heading = "📌 近30天重大事件（并购/做空/评级）"
             unverified = ("⚠️ 近30天重大事件排查覆盖度未验证（搜索返回0条、"
                           "失败或未执行），不可视为无重大事件。")
+            verified_none = ("已排查近30天并购/做空/评级，未发现此类重大事件"
+                             "（搜索覆盖已验证）。")
         lines.extend([f"### {heading}", ""])
         if items:
             for item in items[:4]:
@@ -2583,6 +2588,8 @@ class NotificationService(
                 date = str(item.get("published_date") or "").strip()
                 lines.append(f"- {date + ' ' if date else ''}{title}")
             lines.append("")
+        elif ctx.get("coverage_verified"):
+            lines.extend([f"> {verified_none}", ""])
         else:
             lines.extend([f"> {unverified}", ""])
 
