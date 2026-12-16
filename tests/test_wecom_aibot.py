@@ -27,6 +27,7 @@ import asyncio
 import os
 import sys
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -45,6 +46,24 @@ WECOM_AIBOT_KEYS = (
     "WECOM_AIBOT_SECRET",
     "WECOM_AIBOT_REPLY_STREAM",
 )
+
+
+def _new_thread_idents(before_idents, timeout=5.0):
+    """Return idents of threads created after the snapshot that persist.
+
+    The CI gate runs pytest-timeout with timeout_method=thread and conftest
+    schedules 1ms wakeup Timers, so the global thread count races in both
+    directions (unrelated transients entering/leaving the snapshot). Track
+    idents instead: exits of pre-existing threads are irrelevant, new
+    transient infra threads are given time to exit, and a real supervision
+    thread leak persists past the deadline and is reported.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        new = {t.ident for t in threading.enumerate()} - before_idents
+        if not new or time.monotonic() >= deadline:
+            return new
+        time.sleep(0.01)
 
 
 def _text_frame(
@@ -843,7 +862,7 @@ class TestReconnectBudgetSelfHealing:
         # Watchdog: without the fix the supervision loop hangs forever in the
         # dead-idle run_forever (exactly the reviewer-reported defect); the
         # join timeout turns that into a deterministic RED failure.
-        threads_before = threading.active_count()
+        threads_before = {t.ident for t in threading.enumerate()}
         with mock.patch.object(client, "_create_sdk_client",
                                side_effect=_make_stub), \
                 mock.patch.object(client._stop_event, "wait",
@@ -869,7 +888,7 @@ class TestReconnectBudgetSelfHealing:
         # Old clients were disconnected during teardown.
         assert all(inst.disconnect_count == 1 for inst in _StubSdkClient.instances)
         # No thread leak: both cycles ran inside the single supervision thread.
-        assert threading.active_count() == threads_before
+        assert not _new_thread_idents(threads_before)
         assert client._cycle_attempts >= 1
 
     def test_auth_success_clears_cycle_failure_state(self):
@@ -918,7 +937,7 @@ class TestReconnectBudgetSelfHealing:
             wait_calls.append(delay)
             return len(wait_calls) > 1  # 第 1 次等待后重建；第 2 次后退出
 
-        threads_before = threading.active_count()
+        threads_before = {t.ident for t in threading.enumerate()}
         with mock.patch.object(client, "_create_sdk_client",
                                side_effect=_make_stub), \
                 mock.patch.object(client._stop_event, "wait", side_effect=_wait):
@@ -937,7 +956,7 @@ class TestReconnectBudgetSelfHealing:
         assert len(_StubSdkClient.instances) == 2
         # wait 收到有限封顶值而非 None/溢出
         assert wait_calls[0] == client._CYCLE_RETRY_MAX_DELAY_SECONDS
-        assert threading.active_count() == threads_before
+        assert not _new_thread_idents(threads_before)
 
 
 # ---------------------------------------------------------------------------

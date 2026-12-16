@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import re
 import unittest
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 from src.analyzer import AnalysisResult
@@ -640,6 +640,10 @@ class PipelineDailySourceAttributionTestCase(unittest.TestCase):
 
 class PipelineFundamentalQuoteReuseTestCase(unittest.TestCase):
     def test_pipeline_passes_quote_or_attempted_none_to_fundamentals(self) -> None:
+        # Freeze the reference clock inside the CN regular session: the
+        # closed-market quote skip is wall-clock driven, so an unfrozen run
+        # only exercises the quote path during live A-share hours.
+        frozen_now = datetime(2026, 12, 16, 10, 0, tzinfo=timezone(timedelta(hours=8)))
         for outcome in ("success", "missing", "error", "disabled"):
             with self.subTest(outcome=outcome):
                 pipeline = _analysis_pipeline("600519", "贵州茅台", realtime_name="贵州茅台")
@@ -651,7 +655,9 @@ class PipelineFundamentalQuoteReuseTestCase(unittest.TestCase):
                     pipeline.fetcher_manager.get_realtime_quote.side_effect = RuntimeError("quote unavailable")
                 elif outcome == "disabled":
                     pipeline.config.enable_realtime_quote = False
-                result = pipeline.analyze_stock("600519", ReportType.SIMPLE, "quote-reuse")
+                result = pipeline.analyze_stock(
+                    "600519", ReportType.SIMPLE, "quote-reuse", current_time=frozen_now
+                )
                 self.assertIsNotNone(result)
                 pipeline.fetcher_manager.get_fundamental_context.assert_called_once_with(
                     "600519", realtime_quote=expected, budget_seconds=5.0,

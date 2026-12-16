@@ -5,6 +5,7 @@ import asyncio
 import importlib.util
 import logging
 import sys
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -82,6 +83,7 @@ def _make_pipeline(enable_realtime_quote: bool, realtime_quote=None) -> StockAna
     pipeline.search_service = SimpleNamespace(is_available=False)
     pipeline.social_sentiment_service = SimpleNamespace(is_available=False)
     pipeline.query_source = "system"
+    pipeline.analysis_skills = None
     pipeline.trend_analyzer = MagicMock()
     pipeline.analyzer = MagicMock()
     pipeline.analyzer.analyze.return_value = None
@@ -191,8 +193,11 @@ def test_manager_drops_invalid_provider_timestamp_before_return(mock_get_config)
 def test_pipeline_warns_once_when_all_realtime_sources_fail(caplog):
     pipeline = _make_pipeline(enable_realtime_quote=True, realtime_quote=None)
 
+    # Freeze the reference clock inside the CN regular session so the
+    # closed-market quote skip does not depend on the wall clock.
+    frozen_now = datetime(2026, 12, 16, 10, 0, tzinfo=timezone(timedelta(hours=8)))
     with caplog.at_level(logging.INFO):
-        result = pipeline.analyze_stock("600519", ReportType.SIMPLE, "q1")
+        result = pipeline.analyze_stock("600519", ReportType.SIMPLE, "q1", current_time=frozen_now)
 
     assert result is None
     pipeline.fetcher_manager.get_stock_name.assert_called_once_with("600519", allow_realtime=False)

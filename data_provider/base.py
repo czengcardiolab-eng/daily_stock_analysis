@@ -2094,18 +2094,17 @@ class DataFetcherManager:
             if is_us_index:
                 # 指数始终 YFinance 首选（Longbridge 不提供指数K线）
                 source_order = ["YfinanceFetcher", "FinnhubFetcher"]
-            elif us_primary_lb:
-                if prefer_lb:
-                    df, source_name = self._get_daily_data_lb_primary(
-                        stock_code,
-                        start_date=start_date,
-                        end_date=end_date,
-                        days=days,
-                        fetchers=fetchers,
-                    )
-                    return df, source_name
-                # Longbridge not configured: fall through to the generic
-                # order below (YFinance first among available sources).
+            elif us_primary_lb and prefer_lb:
+                df, source_name = self._get_daily_data_lb_primary(
+                    stock_code,
+                    start_date=start_date,
+                    end_date=end_date,
+                    days=days,
+                    fetchers=fetchers,
+                )
+                return df, source_name
+            # US_PRIMARY_SOURCE=longbridge without Longbridge configured falls
+            # through to the generic order below (same as pre-B1 behavior).
             elif prefer_alpaca:
                 source_order = ["AlpacaFetcher", "FinnhubFetcher", "AlphaVantageFetcher", "YfinanceFetcher", "LongbridgeFetcher"]
             elif prefer_lb:
