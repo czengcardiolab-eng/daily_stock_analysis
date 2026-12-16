@@ -1368,6 +1368,13 @@ class Config:
     # Timeout cap for the same-model non-stream retry after a fast stream
     # failure (LLM_NONSTREAM_RETRY_TIMEOUT_SECONDS; 0 disables).
     llm_nonstream_retry_timeout_seconds: float = 150.0
+    # Prompt input-token budget (LLM_PROMPT_TOKEN_BUDGET); 0 disables.
+    # Groq free-tier qwen3.8-27b rejects requests over 7000 input tokens
+    # per minute outright (2026-12-16 run #39: CRWD 7870 / SKHY 7640
+    # tokens rejected, both stocks dropped). Keep estimated system+user
+    # prompt under 6500 so the primary model accepts the request; the
+    # analyzer trims news sections (major events last) to fit.
+    llm_prompt_token_budget: int = 6500
     # B1: US daily bars primary source. "longbridge" (default) routes US
     # equity/ETF daily bars to Longbridge first with a Yfinance cross-check;
     # "alpaca" preserves the legacy Alpaca-first routing.
@@ -2355,6 +2362,12 @@ class Config:
                 default=90.0,
                 field_name="LLM_ZHIPU_TIMEOUT_SECONDS",
                 minimum=0.0,
+            ),
+            llm_prompt_token_budget=parse_env_int(
+                os.getenv("LLM_PROMPT_TOKEN_BUDGET"),
+                default=6500,
+                field_name="LLM_PROMPT_TOKEN_BUDGET",
+                minimum=0,
             ),
             llm_model_attempt_timeout_seconds=parse_env_float(
                 os.getenv("LLM_MODEL_ATTEMPT_TIMEOUT_SECONDS"),
