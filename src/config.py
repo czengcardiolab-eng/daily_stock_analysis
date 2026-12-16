@@ -1454,6 +1454,8 @@ class Config:
 
     # === 新闻与分析筛选配置 ===
     news_max_age_days: int = 3   # 新闻最大时效（天）
+    major_events_max_results: int = 5   # 近30天重大事件小节保留条数
+    major_events_max_providers: int = 2   # 重大事件每子查询最多尝试的搜索源数
     news_strategy_profile: str = "short"  # 新闻窗口策略档位：ultra_short/short/medium/long
     news_intel_retention_days: int = 30  # 本地资讯池保留天数
     news_intel_fetch_timeout_sec: float = 8.0  # 单个资讯源拉取超时
@@ -2445,6 +2447,8 @@ class Config:
             social_sentiment_api_key=os.getenv('SOCIAL_SENTIMENT_API_KEY') or None,
             social_sentiment_api_url=os.getenv('SOCIAL_SENTIMENT_API_URL', 'https://api.adanos.org').rstrip('/'),
             news_max_age_days=parse_env_int(os.getenv('NEWS_MAX_AGE_DAYS'), 3, field_name='NEWS_MAX_AGE_DAYS', minimum=1),
+            major_events_max_results=parse_env_int(os.getenv('MAJOR_EVENTS_MAX_RESULTS'), 5, field_name='MAJOR_EVENTS_MAX_RESULTS', minimum=1),
+            major_events_max_providers=parse_env_int(os.getenv('MAJOR_EVENTS_MAX_PROVIDERS'), 2, field_name='MAJOR_EVENTS_MAX_PROVIDERS', minimum=1),
             news_strategy_profile=cls._parse_news_strategy_profile(
                 os.getenv('NEWS_STRATEGY_PROFILE', 'short')
             ),

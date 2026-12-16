@@ -665,6 +665,8 @@ class StockAnalysisPipeline:
                 searxng_timeout_seconds=getattr(self.config, "searxng_timeout_seconds", None),
                 news_max_age_days=self.config.news_max_age_days,
                 news_strategy_profile=getattr(self.config, "news_strategy_profile", "short"),
+                major_events_max_results=getattr(self.config, "major_events_max_results", 5),
+                major_events_max_providers=getattr(self.config, "major_events_max_providers", 2),
             )
         except Exception as exc:
             logger.warning("Search service initialization failed; running without search: %s", exc, exc_info=True)
@@ -1173,6 +1175,8 @@ class StockAnalysisPipeline:
                     major_events_context = {
                         "searched": True,
                         "success": bool(major_resp.success),
+                        "coverage_verified": getattr(
+                            major_resp, "coverage_verified", None),
                         "provider": major_resp.provider,
                         "items": [
                             {
