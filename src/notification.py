@@ -160,7 +160,7 @@ def _temperature_caveat_line(report_language: str = "zh") -> str:
                 "반전 구간에서는 후행하여 체계적으로 틀릴 수 있습니다.")
     return ("> ⚠️ 趋势温度只描述已走出的趋势、不是预测：反转段会滞后、"
             "系统性犯错。高温只提醒别追，不等于反手做空；低温只进观察，"
-            "不等于抄底。")
+            "不构成任何操作含义。")
 
 
 def _format_strategy_skill_items(items: Any, report_language: str = "zh") -> str:
