@@ -143,6 +143,26 @@ def _format_score_with_raw(result: Any, report_language: str = "zh") -> str:
     return f"{score}（原始 {raw_int}）"
 
 
+def _temperature_caveat_line(report_language: str = "zh") -> str:
+    """Regime caveat for the LLM trend-temperature score.
+
+    Calibration (2026-12): the score tracks the already-formed trend.
+    Its reverse relation to forward returns appeared only in a one-way
+    falling sample and vanished in an expanded mixed-regime sample, so
+    near reversals it lags and can be systematically wrong.
+    """
+    if report_language == "en":
+        return ("> ⚠️ Trend temperature describes the already-formed trend, "
+                "not a forecast: near reversals it lags and can be "
+                "systematically wrong. High = do not chase, not short.")
+    if report_language == "ko":
+        return ("> ⚠️ 추세 온도는 이미 형성된 추세의 기술이며 예측이 아닙니다: "
+                "반전 구간에서는 후행하여 체계적으로 틀릴 수 있습니다.")
+    return ("> ⚠️ 趋势温度只描述已走出的趋势、不是预测：反转段会滞后、"
+            "系统性犯错。高温只提醒别追，不等于反手做空；低温只进观察，"
+            "不等于抄底。")
+
+
 def _format_strategy_skill_items(items: Any, report_language: str = "zh") -> str:
     none_text = get_report_labels(report_language).get("none_label", "None")
     if not isinstance(items, list):
@@ -1052,6 +1072,8 @@ class NotificationService(
             f"| 🟡 {labels['watch_label']} | **{hold_count}** {labels['stock_unit_compact']} |",
             f"| 🔴 {labels['sell_label']} | **{sell_count}** {labels['stock_unit_compact']} |",
             f"| 📈 {labels['avg_score_label']} | **{avg_score:.1f}** |",
+            "",
+            _temperature_caveat_line(report_language),
             "",
             "---",
             "",
