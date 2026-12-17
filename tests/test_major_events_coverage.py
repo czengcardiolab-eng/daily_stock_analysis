@@ -161,5 +161,66 @@ class TestMajorEventsCoverage(unittest.TestCase):
         self.assertNotIn("覆盖度未验证", text)
 
 
+class TestCoverageStatusLine(unittest.TestCase):
+    """Task B: a coverage status line must render in every state.
+
+    2026-12-16 CRWD run: items were listed but no status line, so readers
+    could not tell whether the 30-day search coverage was complete.
+    """
+
+    ITEMS = [{"title": "CrowdStrike to acquire Zscaler",
+              "published_date": "2026-11-23"},
+             {"title": "Burry discloses CrowdStrike short",
+              "published_date": "2026-12-08"}]
+
+    def _render(self, ctx, lang="zh"):
+        from src.analyzer import AnalysisResult
+        from src.notification import NotificationService
+        result = AnalysisResult(code="CRWD", name="CrowdStrike",
+                                sentiment_score=47, trend_prediction="震荡",
+                                operation_advice="观望")
+        result.major_events_context = ctx
+        lines = []
+        NotificationService()._append_major_events(lines, result, lang)
+        return "\n".join(lines)
+
+    def test_items_verified_status_line(self):
+        for lang, marker in (("zh", "搜索覆盖已验证"),
+                             ("en", "Search coverage verified"),
+                             ("ko", "커버리지 검증됨")):
+            text = self._render({"coverage_verified": True, "items": self.ITEMS}, lang)
+            self.assertIn(marker, text)
+            self.assertIn("CrowdStrike to acquire Zscaler", text)
+            self.assertIn("Burry discloses CrowdStrike short", text)
+
+    def test_items_unverified_status_line(self):
+        for lang, marker in (("zh", "覆盖度未验证"),
+                             ("en", "coverage is unverified"),
+                             ("ko", "미검증")):
+            text = self._render({"coverage_verified": False, "items": self.ITEMS}, lang)
+            self.assertIn(marker, text)
+            self.assertIn("CrowdStrike to acquire Zscaler", text)
+
+    def test_items_missing_flag_treated_unverified(self):
+        for lang, marker in (("zh", "覆盖度未验证"),
+                             ("en", "coverage is unverified"),
+                             ("ko", "미검증")):
+            text = self._render({"items": self.ITEMS}, lang)
+            self.assertIn(marker, text)
+
+    def test_items_unverified_warns_incomplete_not_no_events(self):
+        text = self._render({"coverage_verified": False, "items": self.ITEMS}, "zh")
+        self.assertIn("列表可能不完整", text)
+        self.assertNotIn("不可视为无重大事件", text)
+
+    def test_empty_states_keep_status_line(self):
+        verified = self._render({"coverage_verified": True, "items": []}, "zh")
+        self.assertIn("未发现此类重大事件", verified)
+        self.assertIn("搜索覆盖已验证", verified)
+        unverified = self._render({"coverage_verified": False, "items": []}, "zh")
+        self.assertIn("覆盖度未验证", unverified)
+        self.assertIn("不可视为无重大事件", unverified)
+
+
 if __name__ == "__main__":
     unittest.main()
