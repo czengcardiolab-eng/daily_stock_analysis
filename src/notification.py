@@ -1518,10 +1518,30 @@ class NotificationService(
                 degraded_tag = ""
                 if self._degraded_stock_items(result):
                     degraded_tag = ' <span style="color:red"><b>⚠️ 数据不全</b></span>'
+                placeholder_fields = getattr(result, "integrity_placeholder_fields", None) or []
+                placeholder_tag = ""
+                if placeholder_fields:
+                    placeholder_tag = (
+                        ' <span style="color:red"><b>⚠️ '
+                        + _nlabel("Placeholder-filled", "占位符填充", "플레이스홀더 채움")
+                        + "</b></span>"
+                    )
                 report_lines.extend([
-                    f"## {signal_emoji} {stock_name} ({result.code}){degraded_tag}",
+                    f"## {signal_emoji} {stock_name} ({result.code}){degraded_tag}{placeholder_tag}",
                     "",
                 ])
+                if placeholder_fields:
+                    report_lines.extend([
+                        "> ⚠️ "
+                        + _nlabel(
+                            "Integrity notice: the model did not provide the mandatory fields below; "
+                            "they were filled with placeholders and are not model conclusions:",
+                            "完整性提示：模型未提供以下必填字段，已用占位符填充，非模型结论：",
+                            "완전성 알림: 모델이 아래 필수 필드를 제공하지 않아 플레이스홀더로 채워졌으며 모델 결론이 아닙니다:",
+                        )
+                        + " " + ", ".join(str(f) for f in placeholder_fields),
+                        "",
+                    ])
                 # ========== 舆情与基本面概览（放在最前面）==========
                 intel = dashboard.get('intelligence') if isinstance(dashboard, dict) else None
                 intel = intel if isinstance(intel, dict) else {}
