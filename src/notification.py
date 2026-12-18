@@ -1523,6 +1523,8 @@ class NotificationService(
                     self._append_data_sources_line(report_lines, r, labels)
             report_lines.extend([
                 "",
+                _temperature_caveat_line(report_language),
+                "",
                 "---",
                 "",
             ])
@@ -2171,6 +2173,7 @@ class NotificationService(
             f"> {len(results)} {labels['stock_unit_compact']} | 🟢{buy_count} 🟡{hold_count} 🔴{sell_count}",
         ]
         self._append_market_status_line(lines, results, report_language)
+        lines.extend(["", _temperature_caveat_line(report_language), ""])
         for r in sorted_results:
             signal_text, emoji, _ = self._get_signal_level(r)
             name = self._get_display_name(r, report_language)
