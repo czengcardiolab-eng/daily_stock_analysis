@@ -46,7 +46,7 @@ class _FakeNotifier:
         self.send_to_email = MagicMock(return_value=True)
 
     @staticmethod
-    def _generate_dashboard_report(results):
+    def _generate_dashboard_report(results, missing_codes=None):
         return "report:" + ",".join(r.code for r in results)
 
 
@@ -247,7 +247,7 @@ class _FakeRoutedNotifier:
         self.send_to_gotify = MagicMock(return_value=True)
 
     @staticmethod
-    def _generate_dashboard_report(results):
+    def _generate_dashboard_report(results, missing_codes=None):
         return "report:" + ",".join(r.code for r in results)
 
 

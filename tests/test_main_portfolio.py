@@ -345,6 +345,7 @@ class MainPortfolioTest(unittest.TestCase):
         pipeline.notifier.generate_aggregate_report.assert_called_once_with(
             [result_item],
             "simple",
+            missing_codes=[],
         )
         feishu_instance.create_daily_doc.assert_called_once()
         _, doc_content = feishu_instance.create_daily_doc.call_args.args
