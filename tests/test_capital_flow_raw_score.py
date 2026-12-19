@@ -155,10 +155,10 @@ class TestRawScoreDisplay(unittest.TestCase):
         return SimpleNamespace(sentiment_score=score, dashboard=dashboard)
 
     def test_different_shows_raw_zh(self):
-        self.assertEqual(_format_score_with_raw(self._result(45, 35), "zh"), "45（原始 35）")
+        self.assertEqual(_format_score_with_raw(self._result(45, 35), "zh"), "35（钳制 45）")
 
     def test_different_shows_raw_en(self):
-        self.assertEqual(_format_score_with_raw(self._result(59, 65), "en"), "59 (raw 65)")
+        self.assertEqual(_format_score_with_raw(self._result(59, 65), "en"), "65 (clamped 59)")
 
     def test_same_hides_raw(self):
         self.assertEqual(_format_score_with_raw(self._result(50, 50), "zh"), "50")

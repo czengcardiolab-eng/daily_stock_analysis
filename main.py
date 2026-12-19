@@ -1443,9 +1443,15 @@ def run_full_analysis(
             if market_report:
                 parts.append(f"# 📈 大盘复盘\n\n{market_report}")
             if results:
+                present_codes = {str(r.code).strip().upper() for r in results}
+                missing_codes = [
+                    code for code in (stock_codes or getattr(config, 'stock_list', None) or [])
+                    if str(code).strip().upper() not in present_codes
+                ]
                 dashboard_content = pipeline.notifier.generate_aggregate_report(
                     results,
                     getattr(config, 'report_type', 'simple'),
+                    missing_codes=missing_codes,
                 )
                 parts.append(f"# 🚀 个股决策仪表盘\n\n{dashboard_content}")
             if parts:
@@ -1490,9 +1496,15 @@ def run_full_analysis(
 
                 # 添加个股决策仪表盘（使用 NotificationService 生成，按 report_type 分支）
                 if results:
+                    present_codes = {str(r.code).strip().upper() for r in results}
+                    missing_codes = [
+                        code for code in (stock_codes or getattr(config, 'stock_list', None) or [])
+                        if str(code).strip().upper() not in present_codes
+                    ]
                     dashboard_content = pipeline.notifier.generate_aggregate_report(
                         results,
                         getattr(config, 'report_type', 'simple'),
+                        missing_codes=missing_codes,
                     )
                     full_content += f"# 🚀 个股决策仪表盘\n\n{dashboard_content}"
 

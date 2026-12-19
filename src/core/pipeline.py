@@ -4561,22 +4561,34 @@ class StockAnalysisPipeline:
         logger.info("===== Analysis completed =====")
         logger.info(f"Succeeded: {success_count}, failed: {fail_count}, elapsed: {elapsed_time:.2f}s")
         
+        # Expected-but-absent stocks must be named in the report head;
+        # failed results are dropped above, so without this the email
+        # silently shows fewer stocks than configured (GLD 2026-12-18,
+        # GOOG 2026-12-19).
+        present_codes = {str(r.code).strip().upper() for r in results}
+        missing_codes = [
+            code for code in stock_codes
+            if str(code).strip().upper() not in present_codes
+        ]
+        if missing_codes and not dry_run:
+            logger.warning(f"Missing from report: {', '.join(missing_codes)}")
+
         # 保存报告到本地文件（无论是否推送通知都保存）
         if results and not dry_run:
-            self._save_local_report(results, report_type)
+            self._save_local_report(results, report_type, missing_codes=missing_codes)
 
         # 发送通知（单股推送模式下跳过汇总推送，避免重复）
         if results and send_notification and not dry_run:
             if single_stock_notify:
                 # 单股推送模式：只保存汇总报告，不再重复推送
                 logger.info("Single-stock notification mode: skipping summary push, saving report locally only")
-                self._send_notifications(results, report_type, skip_push=True)
+                self._send_notifications(results, report_type, skip_push=True, missing_codes=missing_codes)
             elif merge_notification:
                 # 合并模式（Issue #190）：仅保存，不推送，由 main 层合并个股+大盘后统一发送
                 logger.info("Merge notification mode: skipping push here, will send combined with market review")
-                self._send_notifications(results, report_type, skip_push=True)
+                self._send_notifications(results, report_type, skip_push=True, missing_codes=missing_codes)
             else:
-                self._send_notifications(results, report_type)
+                self._send_notifications(results, report_type, missing_codes=missing_codes)
         
         return results
 
@@ -4691,13 +4703,14 @@ class StockAnalysisPipeline:
         self,
         results: List[AnalysisResult],
         report_type: ReportType = ReportType.SIMPLE,
+        missing_codes: Optional[List[str]] = None,
     ) -> Optional[str]:
         """保存分析报告到本地文件（与通知推送解耦）"""
         self._last_local_report_path = None
         self._last_local_report_error = None
         report: Optional[str] = None
         try:
-            report = self._generate_aggregate_report(results, report_type)
+            report = self._generate_aggregate_report(results, report_type, missing_codes=missing_codes)
         except Exception as e:
             self._last_local_report_error = str(e)
             logger.error("Failed to generate local report content: %s", e)
@@ -4763,6 +4776,7 @@ class StockAnalysisPipeline:
         results: List[AnalysisResult],
         report_type: ReportType = ReportType.SIMPLE,
         skip_push: bool = False,
+        missing_codes: Optional[List[str]] = None,
     ) -> None:
         """
         发送分析结果通知
@@ -4777,7 +4791,7 @@ class StockAnalysisPipeline:
         noise_finalized = False
         try:
             logger.info("Generating decision dashboard daily report...")
-            report = self._generate_aggregate_report(results, report_type)
+            report = self._generate_aggregate_report(results, report_type, missing_codes=missing_codes)
             
             # 跳过推送（单股推送模式 / 合并模式：报告已由 _save_local_report 保存）
             if skip_push:
@@ -4946,9 +4960,13 @@ class StockAnalysisPipeline:
                 if NotificationChannel.WECHAT in channels:
                     def _send_wechat_report() -> bool:
                         if report_type == ReportType.BRIEF:
-                            dashboard_content = self.notifier.generate_brief_report(results)
+                            dashboard_content = self.notifier.generate_brief_report(
+                                results, missing_codes=missing_codes
+                            )
                         else:
-                            dashboard_content = self.notifier.generate_wechat_dashboard(results)
+                            dashboard_content = self.notifier.generate_wechat_dashboard(
+                                results, missing_codes=missing_codes
+                            )
                         logger.info(f"WeChat Work dashboard length: {len(dashboard_content)} chars")
                         logger.debug(f"WeChat Work push content:\n{dashboard_content}")
                         wechat_image_bytes = None
@@ -5325,11 +5343,25 @@ class StockAnalysisPipeline:
         self,
         results: List[AnalysisResult],
         report_type: ReportType,
+        missing_codes: Optional[List[str]] = None,
     ) -> str:
         """Generate aggregate report with backward-compatible notifier fallback."""
         generator = getattr(self.notifier, "generate_aggregate_report", None)
         if callable(generator):
-            return generator(results, report_type)
+            try:
+                return generator(results, report_type, missing_codes=missing_codes)
+            except TypeError:
+                return generator(results, report_type)
         if report_type == ReportType.BRIEF and hasattr(self.notifier, "generate_brief_report"):
-            return self.notifier.generate_brief_report(results)
-        return self.notifier.generate_dashboard_report(results)
+            try:
+                return self.notifier.generate_brief_report(
+                    results, missing_codes=missing_codes
+                )
+            except TypeError:
+                return self.notifier.generate_brief_report(results)
+        try:
+            return self.notifier.generate_dashboard_report(
+                results, missing_codes=missing_codes
+            )
+        except TypeError:
+            return self.notifier.generate_dashboard_report(results)

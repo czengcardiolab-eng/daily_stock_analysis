@@ -1543,7 +1543,12 @@ def fill_price_position_if_needed(
         # model's free-text copy (which frequently equalled the current price).
         # The 20-day-low fallback in _analyze_support_resistance guarantees a
         # computed value even in a downtrend, so this cannot blank the field.
-        for sr_key in ("support_level", "resistance_level"):
+        # Same rule for MA5/MA10/MA20/bias: the report change layer counts
+        # how many MAs price sits above, so those must be formula values,
+        # not the model's transcription of the prompt. current_price is
+        # excluded: intraday it may legitimately be the realtime quote.
+        for sr_key in ("support_level", "resistance_level",
+                       "ma5", "ma10", "ma20", "bias_ma5"):
             calc = computed.get(sr_key)
             if not _is_value_placeholder(calc):
                 if pp.get(sr_key) != calc:

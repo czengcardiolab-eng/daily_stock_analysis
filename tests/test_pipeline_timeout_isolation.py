@@ -73,7 +73,7 @@ def test_pipeline_run_isolates_hung_work_and_saves_completed_results(
         )
 
     pipeline.process_single_stock = fake_process_single_stock
-    pipeline._save_local_report = lambda res, rtype: saved_batches.append((res, rtype))
+    pipeline._save_local_report = lambda res, rtype, missing_codes=None: saved_batches.append((res, rtype, missing_codes))
     pipeline._send_notifications = MagicMock()
 
     try:
@@ -97,7 +97,12 @@ def test_pipeline_run_isolates_hung_work_and_saves_completed_results(
     assert len(saved_batches) == 1
     assert sorted(result.code for result in saved_batches[0][0]) == list(healthy_codes)
     assert saved_batches[0][1] == ReportType.SIMPLE
-    pipeline._send_notifications.assert_called_once_with(results, ReportType.SIMPLE)
+    # The hung stock must be named as missing, not silently dropped.
+    expected_missing = [] if hang_in_prefetch else ["600519"]
+    assert saved_batches[0][2] == expected_missing
+    pipeline._send_notifications.assert_called_once_with(
+        results, ReportType.SIMPLE, missing_codes=expected_missing
+    )
 
 
 def test_pipeline_timeout_does_not_overlap_queued_stock(tmp_path) -> None:
@@ -564,8 +569,12 @@ def test_pipeline_reuses_completed_stock_slot_after_agent_tool_timeout(monkeypat
     try:
         results = pipeline.run(stock_codes=["600519", "AAPL"], send_notification=True)
         assert sorted(result.code for result in results) == ["600519", "AAPL"]
-        pipeline._save_local_report.assert_called_once_with(results, ReportType.SIMPLE)
-        pipeline._send_notifications.assert_called_once_with(results, ReportType.SIMPLE)
+        pipeline._save_local_report.assert_called_once_with(
+            results, ReportType.SIMPLE, missing_codes=[]
+        )
+        pipeline._send_notifications.assert_called_once_with(
+            results, ReportType.SIMPLE, missing_codes=[]
+        )
     finally:
         check_search_cancellation.set()
         release_search.set()

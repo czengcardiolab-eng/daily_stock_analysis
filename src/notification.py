@@ -113,13 +113,16 @@ def _safe_float(value: Any) -> Optional[float]:
 
 
 def _format_score_with_raw(result: Any, report_language: str = "zh") -> str:
-    """Display score, appending the pre-clamp raw score when it differs.
+    """Display the pre-clamp raw score first, clamped score second.
 
     The decision pipeline clamps sentiment_score into the action band
     (watch/hold [45,59], buy/sell [35,65]) and records the original in
-    dashboard.decision_score_calibration.raw_score. Showing both keeps the
-    band consistency while restoring differentiation between stocks pinned
-    at the band edge. Missing calibration renders the plain score.
+    dashboard.decision_score_calibration.raw_score. The clamped value used
+    to lead, so every stock pinned at the 45 floor looked identical in the
+    summary even when raw scores moved 20+ points day to day
+    (2026-12-18 diagnosis). Raw-first restores the visible change; the
+    conclusion mapping still uses the clamped score, display only.
+    Missing calibration renders the plain score.
     """
     score = getattr(result, "sentiment_score", None)
     dashboard = getattr(result, "dashboard", None)
@@ -137,10 +140,125 @@ def _format_score_with_raw(result: Any, report_language: str = "zh") -> str:
     if raw_int is None or score_int is None or raw_int == score_int:
         return str(score)
     if report_language == "en":
-        return f"{score} (raw {raw_int})"
+        return f"{raw_int} (clamped {score_int})"
     if report_language == "ko":
-        return f"{score} (원점수 {raw_int})"
-    return f"{score}（原始 {raw_int}）"
+        return f"{raw_int} (보정 {score_int})"
+    return f"{raw_int}（钳制 {score_int}）"
+
+
+def _change_layer_segment(result: Any, report_language: str = "zh") -> str:
+    """Deterministic change layer for one stock (formula, never LLM text).
+
+    Shows what actually changed: latest daily move and where the price sits
+    vs MA5/MA10/MA20. MA values come from dashboard price_position, which
+    fill_price_position_if_needed force-overwrites with computed trend
+    values, so this never reads the model's transcription. The daily move
+    comes from result.change_pct, else the market snapshot pct_chg, else
+    close vs prev_close from the snapshot. Returns "" when nothing
+    trustworthy is available instead of inventing numbers.
+
+    Structure flag: |daily move| >= 2% with price above (or below) all
+    three MAs is marked 结构变化待确认, and when that contradicts the
+    LLM trend/alignment label the conflict is stated explicitly so the
+    stale label never speaks alone.
+    """
+    dashboard = getattr(result, "dashboard", None)
+    dashboard = dashboard if isinstance(dashboard, dict) else {}
+    data_persp = dashboard.get("data_perspective")
+    data_persp = data_persp if isinstance(data_persp, dict) else {}
+    price_data = data_persp.get("price_position")
+    price_data = price_data if isinstance(price_data, dict) else {}
+    snapshot = getattr(result, "market_snapshot", None)
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
+
+    pct = _safe_float(getattr(result, "change_pct", None))
+    if pct is None:
+        pct = _safe_float(snapshot.get("pct_chg"))
+    if pct is None:
+        close = _safe_float(snapshot.get("close"))
+        prev_close = _safe_float(snapshot.get("prev_close"))
+        if close is not None and prev_close:
+            pct = (close - prev_close) / prev_close * 100
+
+    price = _safe_float(getattr(result, "current_price", None))
+    if price is None:
+        price = _safe_float(price_data.get("current_price"))
+    if price is None:
+        price = _safe_float(snapshot.get("close"))
+
+    mas = [_safe_float(price_data.get(key)) for key in ("ma5", "ma10", "ma20")]
+    above = None
+    if price is not None and all(ma is not None and ma > 0 for ma in mas):
+        above = sum(1 for ma in mas if price > ma)
+
+    if pct is None and above is None:
+        return ""
+
+    parts: List[str] = []
+    if pct is not None:
+        if report_language == "en":
+            parts.append(f"day {pct:+.2f}%")
+        elif report_language == "ko":
+            parts.append(f"당일 {pct:+.2f}%")
+        else:
+            parts.append(f"昨日 {pct:+.2f}%")
+    if above is not None:
+        if report_language == "en":
+            parts.append(f"above {above}/3 MAs")
+        elif report_language == "ko":
+            parts.append(f"이평선 {above}/3 상회")
+        else:
+            parts.append(f"站上均线 {above}/3")
+
+    if pct is not None and above is not None and abs(pct) >= 2.0 and above in (0, 3):
+        trend_text = str(getattr(result, "trend_prediction", "") or "")
+        trend_data = data_persp.get("trend_status")
+        alignment = ""
+        if isinstance(trend_data, dict):
+            alignment = str(trend_data.get("ma_alignment") or "")
+        label_text = f"{trend_text} {alignment}"
+        conflict = ""
+        if above == 3 and pct >= 2.0 and ("看空" in label_text or "空头" in label_text):
+            conflict = trend_text or alignment
+        elif above == 0 and pct <= -2.0 and ("看多" in label_text or "多头" in label_text):
+            conflict = trend_text or alignment
+        if report_language == "en":
+            flag = "⚠️ structure change to confirm"
+            if conflict:
+                flag += f" (conflicts with label '{conflict}')"
+        elif report_language == "ko":
+            flag = "⚠️ 구조 변화 확인 필요"
+            if conflict:
+                flag += f" (라벨 '{conflict}'와 충돌)"
+        else:
+            flag = "⚠️ 结构变化待确认"
+            if conflict:
+                flag += f"（与「{conflict}」标签冲突）"
+        parts.append(flag)
+
+    return " | ".join(parts)
+
+
+def _missing_codes_banner(
+    missing_codes: Optional[List[str]],
+    report_language: str = "zh",
+) -> str:
+    """Report-head banner naming expected stocks that produced no result.
+
+    Failed stocks used to vanish silently from the summary (2026-12-18
+    run #45 lost GLD, 2026-12-19 report lost GOOG, neither email said so).
+    """
+    codes = [str(c).strip() for c in (missing_codes or []) if str(c).strip()]
+    if not codes:
+        return ""
+    joined = "、".join(codes)
+    if report_language == "en":
+        lead = f"⚠️ Missing from this report ({len(codes)}): {joined} — analysis failed or timed out, not a conclusion."
+    elif report_language == "ko":
+        lead = f"⚠️ 이 보고서에 누락 ({len(codes)}): {joined} — 분석 실패/시간 초과이며 결론이 아닙니다."
+    else:
+        lead = f"⚠️ 本报告缺失 {len(codes)} 只：{joined}——分析失败或超时，非结论。"
+    return f'<span style="color:red"><b>{lead}</b></span>'
 
 
 def _temperature_caveat_line(report_language: str = "zh") -> str:
@@ -493,12 +611,17 @@ class NotificationService(
         results: List[AnalysisResult],
         report_type: Any,
         report_date: Optional[str] = None,
+        missing_codes: Optional[List[str]] = None,
     ) -> str:
         """Generate the aggregate report content used by merge/save/push paths."""
         normalized_type = self._normalize_report_type(report_type)
         if normalized_type == ReportType.BRIEF:
-            return self.generate_brief_report(results, report_date=report_date)
-        return self.generate_dashboard_report(results, report_date=report_date)
+            return self.generate_brief_report(
+                results, report_date=report_date, missing_codes=missing_codes
+            )
+        return self.generate_dashboard_report(
+            results, report_date=report_date, missing_codes=missing_codes
+        )
 
     def _collect_models_used(self, results: List[AnalysisResult]) -> List[str]:
         if not self._should_show_llm_model():
@@ -1026,7 +1149,8 @@ class NotificationService(
     def generate_daily_report(
         self,
         results: List[AnalysisResult],
-        report_date: Optional[str] = None
+        report_date: Optional[str] = None,
+        missing_codes: Optional[List[str]] = None
     ) -> str:
         """
         生成 Markdown 格式的日报（详细版）
@@ -1050,6 +1174,9 @@ class NotificationService(
             f"> {labels['analyzed_prefix']} **{len(results)}** {labels['stock_unit']} | "
             f"{labels['generated_at_label']}：{datetime.now().strftime('%H:%M:%S')}",
         ]
+        missing_banner = _missing_codes_banner(missing_codes, report_language)
+        if missing_banner:
+            report_lines.extend(["", missing_banner])
         self._append_market_status_line(report_lines, results, report_language)
         report_lines.extend(["---", ""])
 
@@ -1084,11 +1211,13 @@ class NotificationService(
             report_lines.extend([f"## 📊 {labels['summary_heading']}", ""])
             for r in sorted_results:
                 signal_text, emoji, _ = self._get_signal_level(r)
+                change_segment = _change_layer_segment(r, report_language)
                 report_lines.append(
                     f"{emoji} **{self._get_display_name(r, report_language)}({r.code})**: "
                     f"{signal_text} | "
                     f"{labels['score_label']} {_format_score_with_raw(r, report_language)} | "
                     f"{localize_trend_prediction(r.trend_prediction, report_language)}"
+                    + (f" | {change_segment}" if change_segment else "")
                 )
                 news_disclosure = self._empty_news_disclosure(r, report_language)
                 if news_disclosure:
@@ -1106,7 +1235,9 @@ class NotificationService(
                     f"**{labels['action_advice_label']}：{signal_text}** | "
                     f"**{labels['score_label']}：{_format_score_with_raw(result, report_language)}** | "
                     f"**{labels['trend_label']}：{localize_trend_prediction(result.trend_prediction, report_language)}** | "
-                    f"**Confidence：{confidence_stars}**",
+                    f"**Confidence：{confidence_stars}**"
+                    + (f" | {_change_layer_segment(result, report_language)}"
+                       if _change_layer_segment(result, report_language) else ""),
                     "",
                 ])
                 self._append_market_snapshot(report_lines, result)
@@ -1433,7 +1564,8 @@ class NotificationService(
     def generate_dashboard_report(
         self,
         results: List[AnalysisResult],
-        report_date: Optional[str] = None
+        report_date: Optional[str] = None,
+        missing_codes: Optional[List[str]] = None
     ) -> str:
         """
         生成决策仪表盘格式的日报（详细版）
@@ -1499,6 +1631,9 @@ class NotificationService(
         degraded_banner = self._build_degraded_banner(results, report_language)
         if degraded_banner:
             report_lines.extend(["", degraded_banner])
+        missing_banner = _missing_codes_banner(missing_codes, report_language)
+        if missing_banner:
+            report_lines.extend(["", missing_banner])
         self._append_market_status_line(report_lines, results, report_language)
 
         # === 新增：分析结果摘要 (Issue #112) ===
@@ -1510,11 +1645,13 @@ class NotificationService(
             for r in sorted_results:
                 signal_text, signal_emoji, _ = self._get_signal_level(r)
                 display_name = self._get_display_name(r, report_language)
+                change_segment = _change_layer_segment(r, report_language)
                 report_lines.append(
                     f"{signal_emoji} **{display_name}({r.code})**: "
                     f"{signal_text} | "
                     f"{labels['score_label']} {_format_score_with_raw(r, report_language)} | "
                     f"{localize_trend_prediction(r.trend_prediction, report_language)}"
+                    + (f" | {change_segment}" if change_segment else "")
                 )
                 if self._report_summary_only:
                     news_disclosure = self._empty_news_disclosure(r, report_language)
@@ -1856,7 +1993,7 @@ class NotificationService(
 
         return "\n".join(report_lines)
 
-    def generate_wechat_dashboard(self, results: List[AnalysisResult]) -> str:
+    def generate_wechat_dashboard(self, results: List[AnalysisResult], missing_codes: Optional[List[str]] = None) -> str:
         """
         生成企业微信决策仪表盘精简版（控制在4000字符内）
 
@@ -1896,6 +2033,9 @@ class NotificationService(
             f"> {len(results)} {labels['stock_unit']} | "
             f"🟢{labels['buy_label']}:{buy_count} 🟡{labels['watch_label']}:{hold_count} 🔴{labels['sell_label']}:{sell_count}",
         ]
+        missing_banner = _missing_codes_banner(missing_codes, report_language)
+        if missing_banner:
+            lines.extend(["", missing_banner])
         self._append_market_status_line(lines, results, report_language)
 
         # Issue #262: summary_only 时仅输出摘要列表
@@ -1905,11 +2045,13 @@ class NotificationService(
             for r in sorted_results:
                 signal_text, signal_emoji, _ = self._get_signal_level(r)
                 stock_name = self._get_display_name(r, report_language)
+                change_segment = _change_layer_segment(r, report_language)
                 lines.append(
                     f"{signal_emoji} **{stock_name}({r.code})**: "
                     f"{signal_text} | "
                     f"{labels['score_label']} {_format_score_with_raw(r, report_language)} | "
                     f"{localize_trend_prediction(r.trend_prediction, report_language)}"
+                    + (f" | {change_segment}" if change_segment else "")
                 )
                 news_disclosure = self._empty_news_disclosure(r, report_language)
                 if news_disclosure:
@@ -1927,6 +2069,12 @@ class NotificationService(
 
                 # 标题行：信号等级 + 股票名称
                 lines.append(f"### {signal_emoji} **{signal_text}** | {stock_name}({result.code})")
+                change_segment = _change_layer_segment(result, report_language)
+                lines.append(
+                    f"{labels['score_label']} {_format_score_with_raw(result, report_language)} | "
+                    f"{localize_trend_prediction(result.trend_prediction, report_language)}"
+                    + (f" | {change_segment}" if change_segment else "")
+                )
                 lines.append("")
 
                 # 核心决策（一句话）
@@ -2053,7 +2201,7 @@ class NotificationService(
 
         return content
 
-    def generate_wechat_summary(self, results: List[AnalysisResult]) -> str:
+    def generate_wechat_summary(self, results: List[AnalysisResult], missing_codes: Optional[List[str]] = None) -> str:
         """
         生成企业微信精简版日报（控制在4000字符内）
 
@@ -2080,6 +2228,9 @@ class NotificationService(
             f"🟢{labels['buy_label']}:{buy_count} 🟡{labels['watch_label']}:{hold_count} 🔴{labels['sell_label']}:{sell_count} | "
             f"{labels['avg_score_label']}:{avg_score:.0f}",
         ]
+        missing_banner = _missing_codes_banner(missing_codes, report_language)
+        if missing_banner:
+            lines.extend(["", missing_banner])
         self._append_market_status_line(lines, results, report_language)
 
         # 每只股票精简信息（控制长度）
@@ -2088,10 +2239,12 @@ class NotificationService(
 
             # 核心信息行
             lines.append(f"### {emoji} {self._get_display_name(result, report_language)}({result.code})")
+            change_segment = _change_layer_segment(result, report_language)
             lines.append(
                 f"**{signal_text}** | "
                 f"{labels['score_label']}:{_format_score_with_raw(result, report_language)} | "
                 f"{localize_trend_prediction(result.trend_prediction, report_language)}"
+                + (f" | {change_segment}" if change_segment else "")
             )
             news_disclosure = self._empty_news_disclosure(result, report_language)
             if news_disclosure:
@@ -2135,6 +2288,7 @@ class NotificationService(
         self,
         results: List[AnalysisResult],
         report_date: Optional[str] = None,
+        missing_codes: Optional[List[str]] = None,
     ) -> str:
         """
         Generate brief report (3-5 sentences per stock) for mobile/push.
@@ -2172,6 +2326,9 @@ class NotificationService(
             "",
             f"> {len(results)} {labels['stock_unit_compact']} | 🟢{buy_count} 🟡{hold_count} 🔴{sell_count}",
         ]
+        missing_banner = _missing_codes_banner(missing_codes, report_language)
+        if missing_banner:
+            lines.extend(["", missing_banner])
         self._append_market_status_line(lines, results, report_language)
         lines.extend(["", _temperature_caveat_line(report_language), ""])
         for r in sorted_results:
@@ -2180,10 +2337,14 @@ class NotificationService(
             dash = self._as_dict(getattr(r, 'dashboard', None))
             core = self._as_dict(dash.get('core_conclusion'))
             one = str(core.get('one_sentence') or r.analysis_summary or '')[:60]
+            change_segment = _change_layer_segment(r, report_language)
             lines.append(
                 f"**{name}({r.code})** {emoji} "
                 f"{signal_text} | "
-                f"{labels['score_label']} {_format_score_with_raw(r, report_language)} | {one}"
+                f"{labels['score_label']} {_format_score_with_raw(r, report_language)} | "
+                f"{localize_trend_prediction(r.trend_prediction, report_language)}"
+                + (f" | {change_segment}" if change_segment else "")
+                + f" | {one}"
             )
             news_disclosure = self._empty_news_disclosure(r, report_language)
             if news_disclosure:
@@ -2224,7 +2385,9 @@ class NotificationService(
         lines = [
             f"## {signal_emoji} {stock_name} ({result.code})",
             "",
-            f"> {report_date} | {labels['score_label']}: **{_format_score_with_raw(result, report_language)}** | {localize_trend_prediction(result.trend_prediction, report_language)}",
+            f"> {report_date} | {labels['score_label']}: **{_format_score_with_raw(result, report_language)}** | {localize_trend_prediction(result.trend_prediction, report_language)}"
+            + (f" | {_change_layer_segment(result, report_language)}"
+               if _change_layer_segment(result, report_language) else ""),
             "",
         ]
 
