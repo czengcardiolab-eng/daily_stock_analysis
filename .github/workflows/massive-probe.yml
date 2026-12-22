@@ -16,18 +16,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Probe Massive minute aggregates v3
+      - name: Probe Massive minute aggregates v4
         env:
           MASSIVE_API_KEY: ${{ secrets.MASSIVE_API_KEY }}
         run: |
           python3 - <<'PYEOF'
           #!/usr/bin/env python3
-          """Probe v3: is the missing minute volume the 16:00 closing-auction bar?
-
-          For 8 tickers on 2026-12-21: volume of the 16:00 ET minute bar,
-          regular-session (09:30-16:00) volume, and the ratio of
-          (regular + 16:00 bar) to daily volume. Plus SPY after-hours
-          volume split by hour (16/17/18/19 ET) to confirm concentration.
+          """Probe v4: (a) SPY minute bars 15:55-17:05 ET detail (time, v, vw, c)
+          to see where in the 16:00 hour the ~11M shares sit and at what prices;
+          (b) reproducibility: fetch minute+daily twice for SPY/QQQ/GLD and compare
+          regular volume and daily volume between the two fetches (v2 vs v3 runs
+          disagreed for QQQ/GLD/MSFT).
 
           Stdlib only. Key from MASSIVE_API_KEY env, Bearer header, never printed.
           Calls spaced 13 seconds for the free-tier 5/minute limit.
@@ -44,7 +43,7 @@ jobs:
           BASE = "https://api.massive.com"
           ET = ZoneInfo("America/New_York")
           SESSION = "2026-12-21"
-          TICKERS = ["SPY", "QQQ", "GLD", "MSFT", "GOOG", "CRWD", "RKLB", "SKHY"]
+          TICKERS = ["SPY", "QQQ", "GLD"]
 
 
           def fetch(path, key):
@@ -59,33 +58,33 @@ jobs:
                   return e.code, {"error_body": e.read().decode("utf-8", "replace")[:300]}
 
 
-          def et_time(bar):
-              return datetime.fromtimestamp(bar["t"] / 1000, tz=ET).time()
+          def et_dt(bar):
+              return datetime.fromtimestamp(bar["t"] / 1000, tz=ET)
 
 
-          def analyze(bars, daily_vol):
-              regular = sum(b.get("v", 0) for b in bars
-                            if dtime(9, 30) <= et_time(b) < dtime(16, 0))
-              close_bar = [b for b in bars if et_time(b) == dtime(16, 0)]
-              close_vol = close_bar[0].get("v", 0) if close_bar else 0.0
-              return {
-                  "regular_volume": regular,
-                  "volume_1600_bar": close_vol,
-                  "close_bar_close_price": (close_bar[0].get("c") if close_bar else None),
-                  "daily_volume": daily_vol,
-                  "ratio_regular_plus_close_to_daily":
-                      ((regular + close_vol) / daily_vol) if daily_vol else None,
-              }
+          def regular_volume(bars):
+              return sum(b.get("v", 0) for b in bars
+                         if dtime(9, 30) <= et_dt(b).time() < dtime(16, 0))
 
 
-          def afterhours_by_hour(bars):
-              out = {}
+          def hour16_volume(bars):
+              return sum(b.get("v", 0) for b in bars
+                         if dtime(16, 0) <= et_dt(b).time() < dtime(17, 0))
+
+
+          def closing_window_detail(bars):
+              rows = []
               for b in bars:
-                  t = et_time(b)
-                  if dtime(16, 0) <= t < dtime(20, 0):
-                      hour = f"{t.hour:02d}"
-                      out[hour] = out.get(hour, 0.0) + b.get("v", 0)
-              return out
+                  t = et_dt(b).time()
+                  if dtime(15, 55) <= t <= dtime(17, 5):
+                      rows.append({
+                          "et": et_dt(b).strftime("%H:%M"),
+                          "v": b.get("v"),
+                          "vw": b.get("vw"),
+                          "c": b.get("c"),
+                          "n": b.get("n"),
+                      })
+              return rows
 
 
           def main():
@@ -101,23 +100,30 @@ jobs:
                   calls[0] += 1
                   return fetch(path, key)
 
-              summary = {"tickers": {}}
+              summary = {"reproducibility": {}}
               for ticker in TICKERS:
-                  _, data = call(
-                      f"/v2/aggs/ticker/{ticker}/range/1/minute/{SESSION}/{SESSION}"
-                      "?adjusted=true&sort=asc&limit=50000")
-                  bars = data.get("results") or []
-                  _, data_d = call(
-                      f"/v2/aggs/ticker/{ticker}/range/1/day/{SESSION}/{SESSION}"
-                      "?adjusted=true&sort=asc&limit=50000")
-                  daily = data_d.get("results") or []
-                  daily_vol = daily[0].get("v") if daily else None
-                  summary["tickers"][ticker] = analyze(bars, daily_vol)
-                  if ticker == "SPY":
-                      summary["spy_afterhours_by_hour"] = afterhours_by_hour(bars)
-                  print(json.dumps({ticker: summary["tickers"][ticker]}))
+                  rounds = []
+                  for rnd in (1, 2):
+                      _, data = call(
+                          f"/v2/aggs/ticker/{ticker}/range/1/minute/{SESSION}/{SESSION}"
+                          "?adjusted=true&sort=asc&limit=50000")
+                      bars = data.get("results") or []
+                      _, data_d = call(
+                          f"/v2/aggs/ticker/{ticker}/range/1/day/{SESSION}/{SESSION}"
+                          "?adjusted=true&sort=asc&limit=50000")
+                      daily = data_d.get("results") or []
+                      rounds.append({
+                          "regular_volume": regular_volume(bars),
+                          "hour16_volume": hour16_volume(bars),
+                          "daily_volume": daily[0].get("v") if daily else None,
+                          "minute_bars_total": len(bars),
+                      })
+                      if ticker == "SPY" and rnd == 1:
+                          summary["spy_1555_1705"] = closing_window_detail(bars)
+                  summary["reproducibility"][ticker] = rounds
+                  print(json.dumps({ticker: rounds}))
 
-              print("=== MASSIVE PROBE V3 SUMMARY ===")
+              print("=== MASSIVE PROBE V4 SUMMARY ===")
               print(json.dumps(summary, indent=2))
               return 0
 
