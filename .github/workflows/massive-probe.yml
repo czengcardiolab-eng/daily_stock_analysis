@@ -2,6 +2,8 @@ name: Massive minute-data probe (one-off)
 
 on:
   workflow_dispatch:
+  push:
+    branches: [test/massive-minute-probe]
 
 permissions:
   contents: read
