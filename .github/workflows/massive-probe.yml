@@ -1,0 +1,141 @@
+name: Massive minute-data probe (one-off)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Probe Massive minute aggregates
+        env:
+          MASSIVE_API_KEY: ${{ secrets.MASSIVE_API_KEY }}
+        run: |
+          python3 - <<'PYEOF'
+          #!/usr/bin/env python3
+          """One-off probe: verify Massive free-tier minute aggregates for DSA.
+
+          Checks, using only the standard library:
+          1. SPY minute bars for one session: bar count and volume sums
+             (all hours vs regular session 09:30-16:00 America/New_York).
+          2. SPY daily bar for the same session: volume to reconcile against.
+          3. SPY minute bars over ~6 months: how many bars one request returns
+             and whether pagination (next_url) is needed for a 120-day window.
+
+          The API key is read from the MASSIVE_API_KEY environment variable and
+          sent as a Bearer header; it is never printed.
+          """
+          import json
+          import os
+          import sys
+          import time
+          import urllib.error
+          import urllib.request
+          from datetime import datetime, time as dtime
+          from zoneinfo import ZoneInfo
+
+          BASE = "https://api.massive.com"
+          ET = ZoneInfo("America/New_York")
+          SESSION = "2026-12-21"          # last completed US session
+          LONG_FROM = "2026-06-22"        # ~126 trading days before SESSION
+          LONG_TO = "2026-12-21"
+
+
+          def fetch(path, key):
+              req = urllib.request.Request(
+                  BASE + path,
+                  headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=60) as resp:
+                      return resp.status, json.loads(resp.read().decode("utf-8"))
+              except urllib.error.HTTPError as e:
+                  body = e.read().decode("utf-8", "replace")[:500]
+                  return e.code, {"error_body": body}
+
+
+          def regular_session_bars(bars):
+              """Keep bars whose start time falls in 09:30 <= t < 16:00 ET."""
+              out = []
+              for b in bars:
+                  dt = datetime.fromtimestamp(b["t"] / 1000, tz=ET)
+                  if dtime(9, 30) <= dt.time() < dtime(16, 0):
+                      out.append(b)
+              return out
+
+
+          def summarize_session(minute_bars, daily_bars):
+              reg = regular_session_bars(minute_bars)
+              reg_vol = sum(b.get("v", 0) for b in reg)
+              all_vol = sum(b.get("v", 0) for b in minute_bars)
+              daily_vol = daily_bars[0].get("v") if daily_bars else None
+              return {
+                  "minute_bars_all_hours": len(minute_bars),
+                  "minute_bars_regular_session": len(reg),
+                  "volume_regular_session": reg_vol,
+                  "volume_all_hours": all_vol,
+                  "volume_daily_bar": daily_vol,
+                  "ratio_regular_to_daily": (reg_vol / daily_vol) if daily_vol else None,
+                  "ratio_all_hours_to_daily": (all_vol / daily_vol) if daily_vol else None,
+              }
+
+
+          def main():
+              key = os.environ.get("MASSIVE_API_KEY", "").strip()
+              print(json.dumps({"secret_present": bool(key)}))
+              if not key:
+                  print("MASSIVE_API_KEY is empty; aborting.")
+                  return 1
+
+              results = {}
+
+              status, data = fetch(
+                  f"/v2/aggs/ticker/SPY/range/1/minute/{SESSION}/{SESSION}"
+                  "?adjusted=true&sort=asc&limit=50000", key)
+              print(json.dumps({"call": "spy_minute_session", "http_status": status,
+                                "status_field": data.get("status"),
+                                "results_count": data.get("resultsCount")}))
+              minute_bars = data.get("results") or []
+              time.sleep(13)  # free tier: 5 calls/minute
+
+              status, data = fetch(
+                  f"/v2/aggs/ticker/SPY/range/1/day/{SESSION}/{SESSION}"
+                  "?adjusted=true&sort=asc&limit=50000", key)
+              print(json.dumps({"call": "spy_daily_session", "http_status": status,
+                                "status_field": data.get("status"),
+                                "results_count": data.get("resultsCount")}))
+              daily_bars = data.get("results") or []
+              time.sleep(13)
+
+              results["session"] = summarize_session(minute_bars, daily_bars)
+
+              status, data = fetch(
+                  f"/v2/aggs/ticker/SPY/range/1/minute/{LONG_FROM}/{LONG_TO}"
+                  "?adjusted=true&sort=asc&limit=50000", key)
+              long_bars = data.get("results") or []
+              results["long_window"] = {
+                  "http_status": status,
+                  "status_field": data.get("status"),
+                  "bars_returned_first_page": len(long_bars),
+                  "has_next_url": bool(data.get("next_url")),
+                  "first_bar_et": (datetime.fromtimestamp(long_bars[0]["t"] / 1000, tz=ET).isoformat()
+                                   if long_bars else None),
+                  "last_bar_et": (datetime.fromtimestamp(long_bars[-1]["t"] / 1000, tz=ET).isoformat()
+                                  if long_bars else None),
+              }
+
+              print("=== MASSIVE PROBE SUMMARY ===")
+              print(json.dumps(results, indent=2))
+              return 0
+
+
+          if __name__ == "__main__":
+              sys.exit(main())
+          PYEOF
