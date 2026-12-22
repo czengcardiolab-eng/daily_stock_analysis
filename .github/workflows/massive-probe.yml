@@ -11,28 +11,28 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Probe Massive minute aggregates
+      - name: Probe Massive minute aggregates v2
         env:
           MASSIVE_API_KEY: ${{ secrets.MASSIVE_API_KEY }}
         run: |
           python3 - <<'PYEOF'
           #!/usr/bin/env python3
-          """One-off probe: verify Massive free-tier minute aggregates for DSA.
+          """Probe v2: where is Massive minute volume missing?
 
-          Checks, using only the standard library:
-          1. SPY minute bars for one session: bar count and volume sums
-             (all hours vs regular session 09:30-16:00 America/New_York).
-          2. SPY daily bar for the same session: volume to reconcile against.
-          3. SPY minute bars over ~6 months: how many bars one request returns
-             and whether pagination (next_url) is needed for a 120-day window.
+          1. SPY 2026-12-21 minute volume by ET session bucket
+             (overnight 00-04, premarket 04-09:30, regular 09:30-16,
+              afterhours 16-20, evening 20-24) + first/last bar times.
+          2. SPY closing minutes: volume 15:50-16:00 and the 15:59 bar.
+          3. Regular-session minute volume vs daily volume for 8 tickers.
+          4. SPY adjusted=false regular minute volume (adjustment check).
 
-          The API key is read from the MASSIVE_API_KEY environment variable and
-          sent as a Bearer header; it is never printed.
+          Stdlib only. Key from MASSIVE_API_KEY env, Bearer header, never printed.
+          Free tier limit is 5 calls/minute; calls are spaced 13 seconds.
           """
           import json
           import os
@@ -45,9 +45,8 @@ jobs:
 
           BASE = "https://api.massive.com"
           ET = ZoneInfo("America/New_York")
-          SESSION = "2026-12-21"          # last completed US session
-          LONG_FROM = "2026-06-22"        # ~126 trading days before SESSION
-          LONG_TO = "2026-12-21"
+          SESSION = "2026-12-21"
+          TICKERS = ["SPY", "QQQ", "GLD", "MSFT", "GOOG", "CRWD", "RKLB", "SKHY"]
 
 
           def fetch(path, key):
@@ -59,33 +58,47 @@ jobs:
                   with urllib.request.urlopen(req, timeout=60) as resp:
                       return resp.status, json.loads(resp.read().decode("utf-8"))
               except urllib.error.HTTPError as e:
-                  body = e.read().decode("utf-8", "replace")[:500]
-                  return e.code, {"error_body": body}
+                  return e.code, {"error_body": e.read().decode("utf-8", "replace")[:300]}
 
 
-          def regular_session_bars(bars):
-              """Keep bars whose start time falls in 09:30 <= t < 16:00 ET."""
-              out = []
+          def et_dt(bar):
+              return datetime.fromtimestamp(bar["t"] / 1000, tz=ET)
+
+
+          def bucket_of(dt):
+              t = dt.time()
+              if t < dtime(4, 0):
+                  return "overnight_00_04"
+              if t < dtime(9, 30):
+                  return "premarket_04_0930"
+              if t < dtime(16, 0):
+                  return "regular_0930_16"
+              if t < dtime(20, 0):
+                  return "afterhours_16_20"
+              return "evening_20_24"
+
+
+          def session_buckets(bars):
+              out = {}
               for b in bars:
-                  dt = datetime.fromtimestamp(b["t"] / 1000, tz=ET)
-                  if dtime(9, 30) <= dt.time() < dtime(16, 0):
-                      out.append(b)
+                  name = bucket_of(et_dt(b))
+                  slot = out.setdefault(name, {"bars": 0, "volume": 0.0})
+                  slot["bars"] += 1
+                  slot["volume"] += b.get("v", 0)
               return out
 
 
-          def summarize_session(minute_bars, daily_bars):
-              reg = regular_session_bars(minute_bars)
-              reg_vol = sum(b.get("v", 0) for b in reg)
-              all_vol = sum(b.get("v", 0) for b in minute_bars)
-              daily_vol = daily_bars[0].get("v") if daily_bars else None
+          def regular_volume(bars):
+              return sum(b.get("v", 0) for b in bars if bucket_of(et_dt(b)) == "regular_0930_16")
+
+
+          def closing_detail(bars):
+              last10 = [b for b in bars if dtime(15, 50) <= et_dt(b).time() < dtime(16, 0)]
+              last1 = [b for b in bars if et_dt(b).time() == dtime(15, 59)]
               return {
-                  "minute_bars_all_hours": len(minute_bars),
-                  "minute_bars_regular_session": len(reg),
-                  "volume_regular_session": reg_vol,
-                  "volume_all_hours": all_vol,
-                  "volume_daily_bar": daily_vol,
-                  "ratio_regular_to_daily": (reg_vol / daily_vol) if daily_vol else None,
-                  "ratio_all_hours_to_daily": (all_vol / daily_vol) if daily_vol else None,
+                  "volume_1550_1600": sum(b.get("v", 0) for b in last10),
+                  "bars_1550_1600": len(last10),
+                  "volume_1559_bar": (last1[0].get("v") if last1 else None),
               }
 
 
@@ -93,48 +106,60 @@ jobs:
               key = os.environ.get("MASSIVE_API_KEY", "").strip()
               print(json.dumps({"secret_present": bool(key)}))
               if not key:
-                  print("MASSIVE_API_KEY is empty; aborting.")
                   return 1
 
-              results = {}
+              calls = [0]
 
-              status, data = fetch(
+              def call(path):
+                  if calls[0] > 0:
+                      time.sleep(13)
+                  calls[0] += 1
+                  return fetch(path, key)
+
+              summary = {"tickers": {}}
+              spy_bars = None
+              for ticker in TICKERS:
+                  status, data = call(
+                      f"/v2/aggs/ticker/{ticker}/range/1/minute/{SESSION}/{SESSION}"
+                      "?adjusted=true&sort=asc&limit=50000")
+                  bars = data.get("results") or []
+                  if ticker == "SPY":
+                      spy_bars = bars
+                  status_d, data_d = call(
+                      f"/v2/aggs/ticker/{ticker}/range/1/day/{SESSION}/{SESSION}"
+                      "?adjusted=true&sort=asc&limit=50000")
+                  daily = data_d.get("results") or []
+                  daily_vol = daily[0].get("v") if daily else None
+                  reg_vol = regular_volume(bars)
+                  summary["tickers"][ticker] = {
+                      "minute_http": status,
+                      "daily_http": status_d,
+                      "regular_bars": sum(1 for b in bars
+                                          if bucket_of(et_dt(b)) == "regular_0930_16"),
+                      "regular_minute_volume": reg_vol,
+                      "daily_volume": daily_vol,
+                      "ratio_regular_to_daily": (reg_vol / daily_vol) if daily_vol else None,
+                  }
+                  print(json.dumps({ticker: summary["tickers"][ticker]}))
+
+              if spy_bars:
+                  summary["spy_buckets"] = session_buckets(spy_bars)
+                  summary["spy_first_bar_et"] = et_dt(spy_bars[0]).isoformat()
+                  summary["spy_last_bar_et"] = et_dt(spy_bars[-1]).isoformat()
+                  summary["spy_closing"] = closing_detail(spy_bars)
+
+              status, data = call(
                   f"/v2/aggs/ticker/SPY/range/1/minute/{SESSION}/{SESSION}"
-                  "?adjusted=true&sort=asc&limit=50000", key)
-              print(json.dumps({"call": "spy_minute_session", "http_status": status,
-                                "status_field": data.get("status"),
-                                "results_count": data.get("resultsCount")}))
-              minute_bars = data.get("results") or []
-              time.sleep(13)  # free tier: 5 calls/minute
-
-              status, data = fetch(
-                  f"/v2/aggs/ticker/SPY/range/1/day/{SESSION}/{SESSION}"
-                  "?adjusted=true&sort=asc&limit=50000", key)
-              print(json.dumps({"call": "spy_daily_session", "http_status": status,
-                                "status_field": data.get("status"),
-                                "results_count": data.get("resultsCount")}))
-              daily_bars = data.get("results") or []
-              time.sleep(13)
-
-              results["session"] = summarize_session(minute_bars, daily_bars)
-
-              status, data = fetch(
-                  f"/v2/aggs/ticker/SPY/range/1/minute/{LONG_FROM}/{LONG_TO}"
-                  "?adjusted=true&sort=asc&limit=50000", key)
-              long_bars = data.get("results") or []
-              results["long_window"] = {
+                  "?adjusted=false&sort=asc&limit=50000")
+              unadj_bars = data.get("results") or []
+              summary["spy_unadjusted"] = {
                   "http_status": status,
-                  "status_field": data.get("status"),
-                  "bars_returned_first_page": len(long_bars),
-                  "has_next_url": bool(data.get("next_url")),
-                  "first_bar_et": (datetime.fromtimestamp(long_bars[0]["t"] / 1000, tz=ET).isoformat()
-                                   if long_bars else None),
-                  "last_bar_et": (datetime.fromtimestamp(long_bars[-1]["t"] / 1000, tz=ET).isoformat()
-                                  if long_bars else None),
+                  "regular_minute_volume": regular_volume(unadj_bars),
+                  "all_hours_volume": sum(b.get("v", 0) for b in unadj_bars),
               }
 
-              print("=== MASSIVE PROBE SUMMARY ===")
-              print(json.dumps(results, indent=2))
+              print("=== MASSIVE PROBE V2 SUMMARY ===")
+              print(json.dumps(summary, indent=2))
               return 0
 
 
