@@ -16,23 +16,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Probe Massive minute aggregates v2
+      - name: Probe Massive minute aggregates v3
         env:
           MASSIVE_API_KEY: ${{ secrets.MASSIVE_API_KEY }}
         run: |
           python3 - <<'PYEOF'
           #!/usr/bin/env python3
-          """Probe v2: where is Massive minute volume missing?
+          """Probe v3: is the missing minute volume the 16:00 closing-auction bar?
 
-          1. SPY 2026-12-21 minute volume by ET session bucket
-             (overnight 00-04, premarket 04-09:30, regular 09:30-16,
-              afterhours 16-20, evening 20-24) + first/last bar times.
-          2. SPY closing minutes: volume 15:50-16:00 and the 15:59 bar.
-          3. Regular-session minute volume vs daily volume for 8 tickers.
-          4. SPY adjusted=false regular minute volume (adjustment check).
+          For 8 tickers on 2026-12-21: volume of the 16:00 ET minute bar,
+          regular-session (09:30-16:00) volume, and the ratio of
+          (regular + 16:00 bar) to daily volume. Plus SPY after-hours
+          volume split by hour (16/17/18/19 ET) to confirm concentration.
 
           Stdlib only. Key from MASSIVE_API_KEY env, Bearer header, never printed.
-          Free tier limit is 5 calls/minute; calls are spaced 13 seconds.
+          Calls spaced 13 seconds for the free-tier 5/minute limit.
           """
           import json
           import os
@@ -61,45 +59,33 @@ jobs:
                   return e.code, {"error_body": e.read().decode("utf-8", "replace")[:300]}
 
 
-          def et_dt(bar):
-              return datetime.fromtimestamp(bar["t"] / 1000, tz=ET)
+          def et_time(bar):
+              return datetime.fromtimestamp(bar["t"] / 1000, tz=ET).time()
 
 
-          def bucket_of(dt):
-              t = dt.time()
-              if t < dtime(4, 0):
-                  return "overnight_00_04"
-              if t < dtime(9, 30):
-                  return "premarket_04_0930"
-              if t < dtime(16, 0):
-                  return "regular_0930_16"
-              if t < dtime(20, 0):
-                  return "afterhours_16_20"
-              return "evening_20_24"
+          def analyze(bars, daily_vol):
+              regular = sum(b.get("v", 0) for b in bars
+                            if dtime(9, 30) <= et_time(b) < dtime(16, 0))
+              close_bar = [b for b in bars if et_time(b) == dtime(16, 0)]
+              close_vol = close_bar[0].get("v", 0) if close_bar else 0.0
+              return {
+                  "regular_volume": regular,
+                  "volume_1600_bar": close_vol,
+                  "close_bar_close_price": (close_bar[0].get("c") if close_bar else None),
+                  "daily_volume": daily_vol,
+                  "ratio_regular_plus_close_to_daily":
+                      ((regular + close_vol) / daily_vol) if daily_vol else None,
+              }
 
 
-          def session_buckets(bars):
+          def afterhours_by_hour(bars):
               out = {}
               for b in bars:
-                  name = bucket_of(et_dt(b))
-                  slot = out.setdefault(name, {"bars": 0, "volume": 0.0})
-                  slot["bars"] += 1
-                  slot["volume"] += b.get("v", 0)
+                  t = et_time(b)
+                  if dtime(16, 0) <= t < dtime(20, 0):
+                      hour = f"{t.hour:02d}"
+                      out[hour] = out.get(hour, 0.0) + b.get("v", 0)
               return out
-
-
-          def regular_volume(bars):
-              return sum(b.get("v", 0) for b in bars if bucket_of(et_dt(b)) == "regular_0930_16")
-
-
-          def closing_detail(bars):
-              last10 = [b for b in bars if dtime(15, 50) <= et_dt(b).time() < dtime(16, 0)]
-              last1 = [b for b in bars if et_dt(b).time() == dtime(15, 59)]
-              return {
-                  "volume_1550_1600": sum(b.get("v", 0) for b in last10),
-                  "bars_1550_1600": len(last10),
-                  "volume_1559_bar": (last1[0].get("v") if last1 else None),
-              }
 
 
           def main():
@@ -107,7 +93,6 @@ jobs:
               print(json.dumps({"secret_present": bool(key)}))
               if not key:
                   return 1
-
               calls = [0]
 
               def call(path):
@@ -117,48 +102,22 @@ jobs:
                   return fetch(path, key)
 
               summary = {"tickers": {}}
-              spy_bars = None
               for ticker in TICKERS:
-                  status, data = call(
+                  _, data = call(
                       f"/v2/aggs/ticker/{ticker}/range/1/minute/{SESSION}/{SESSION}"
                       "?adjusted=true&sort=asc&limit=50000")
                   bars = data.get("results") or []
-                  if ticker == "SPY":
-                      spy_bars = bars
-                  status_d, data_d = call(
+                  _, data_d = call(
                       f"/v2/aggs/ticker/{ticker}/range/1/day/{SESSION}/{SESSION}"
                       "?adjusted=true&sort=asc&limit=50000")
                   daily = data_d.get("results") or []
                   daily_vol = daily[0].get("v") if daily else None
-                  reg_vol = regular_volume(bars)
-                  summary["tickers"][ticker] = {
-                      "minute_http": status,
-                      "daily_http": status_d,
-                      "regular_bars": sum(1 for b in bars
-                                          if bucket_of(et_dt(b)) == "regular_0930_16"),
-                      "regular_minute_volume": reg_vol,
-                      "daily_volume": daily_vol,
-                      "ratio_regular_to_daily": (reg_vol / daily_vol) if daily_vol else None,
-                  }
+                  summary["tickers"][ticker] = analyze(bars, daily_vol)
+                  if ticker == "SPY":
+                      summary["spy_afterhours_by_hour"] = afterhours_by_hour(bars)
                   print(json.dumps({ticker: summary["tickers"][ticker]}))
 
-              if spy_bars:
-                  summary["spy_buckets"] = session_buckets(spy_bars)
-                  summary["spy_first_bar_et"] = et_dt(spy_bars[0]).isoformat()
-                  summary["spy_last_bar_et"] = et_dt(spy_bars[-1]).isoformat()
-                  summary["spy_closing"] = closing_detail(spy_bars)
-
-              status, data = call(
-                  f"/v2/aggs/ticker/SPY/range/1/minute/{SESSION}/{SESSION}"
-                  "?adjusted=false&sort=asc&limit=50000")
-              unadj_bars = data.get("results") or []
-              summary["spy_unadjusted"] = {
-                  "http_status": status,
-                  "regular_minute_volume": regular_volume(unadj_bars),
-                  "all_hours_volume": sum(b.get("v", 0) for b in unadj_bars),
-              }
-
-              print("=== MASSIVE PROBE V2 SUMMARY ===")
+              print("=== MASSIVE PROBE V3 SUMMARY ===")
               print(json.dumps(summary, indent=2))
               return 0
 
