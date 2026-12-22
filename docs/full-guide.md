@@ -190,7 +190,7 @@ daily_stock_analysis/
 | `LONGBRIDGE_ENABLE_OVERNIGHT` | 是否开启夜盘行情 `true` / `false`，默认 `false` | 可选 |
 | `LONGBRIDGE_PUSH_CANDLESTICK_MODE` | K 线推送模式：`realtime` 或 `confirmed`（默认 `realtime`） | 可选 |
 | `LONGBRIDGE_PRINT_QUOTE_PACKAGES` | 连接时是否打印行情包（未设置时默认 `false`；设为 `1`/`true`/`yes` 开启） | 可选 |
-| `ENABLE_CHIP_DISTRIBUTION` | 启用筹码分布（Actions 默认 true；美股用 Volume Profile 复用已有日线，A 股 CYQ 接口可能不稳定，如需关闭在 Variables 中设为 false） | 可选 |
+| `ENABLE_CHIP_DISTRIBUTION` | 启用筹码分布（Actions 默认 true；美股用 Volume Profile：配置 `MASSIVE_API_KEY` 时用 Massive 5 分钟 bar（美东 09:30–17:00，含开盘/收盘集合竞价与延迟汇报成交，source=`volume_profile_massive_5m`），未配置或取数失败回退已有日线版，A 股 CYQ 接口可能不稳定，如需关闭在 Variables 中设为 false） | 可选 |
 
 妙想筹码/资金流在同一进程内共享网络请求准入锁：进入查询方法时若已有请求未结束，新查询直接跳过，不在此锁上排队。资金流补充的超时隔离保持到实际后台请求退出，其他数据源仍可回退；不取消已经发出的请求，也不改变管理器原有的筹码调用串行化。该补充源通过能力检查排除所有日线请求，并在选表和解析时统一支持字典/列表形式的 `nameMap`。
 

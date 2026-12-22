@@ -361,6 +361,8 @@ jobs:
           APCA_API_SECRET_KEY: ${{ secrets.APCA_API_SECRET_KEY }}
           # Finnhub（美股备用数据源 + 内幕交易/情绪；免费 key，不设则跳过）
           FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
+          # Massive（美股筹码分布 5 分钟 bar 版；免费 key，不设则回退日线版）
+          MASSIVE_API_KEY: ${{ secrets.MASSIVE_API_KEY }}
           # FXMacroData（Agent 宏观数据工具的可选授权；不设则仅使用公开 USD 数据）
           FXMACRODATA_API_KEY: ${{ secrets.FXMACRODATA_API_KEY }}
           

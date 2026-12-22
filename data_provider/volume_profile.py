@@ -184,3 +184,86 @@ def compute_volume_profile_chip(
         f"70%_concentration={chip.concentration_70:.2%}"
     )
     return chip
+
+
+def compute_chip_from_price_volume(
+    code: str,
+    points: list,
+    price_low: float,
+    price_high: float,
+    current_price: float,
+    date_str: str = "",
+    source: str = "volume_profile",
+) -> Optional[ChipDistribution]:
+    """由 (价格, 成交量) 点列计算筹码分布（细粒度 Volume Profile）。
+
+    与日线版 compute_volume_profile_chip 的区别：每个点是一根细粒度
+    bar 的均价与成交量，直接落入对应价格桶，不做日内均匀分摊。
+    价格区间 [price_low, price_high] 等分 VOLUME_PROFILE_BUCKETS 个桶；
+    获利比例 / 平均成本 / 90% 与 70% 成本区间 / 集中度口径与日线版一致。
+    """
+    clean = [(float(p), float(v)) for p, v in points if p and v and float(v) > 0]
+    total_volume = sum(v for _, v in clean)
+    if not clean or total_volume <= 0:
+        return None
+    if price_high <= price_low:
+        profit = 1.0 if current_price >= price_low else 0.0
+        return ChipDistribution(
+            code=code, date=date_str, source=source, profit_ratio=profit,
+            avg_cost=price_low, cost_90_low=price_low, cost_90_high=price_low,
+            concentration_90=0.0, cost_70_low=price_low,
+            cost_70_high=price_low, concentration_70=0.0,
+        )
+    n_buckets = VOLUME_PROFILE_BUCKETS
+    width = (price_high - price_low) / n_buckets
+    edges = [price_low + i * width for i in range(n_buckets + 1)]
+    bucket_volume = [0.0] * n_buckets
+    for price, vol in clean:
+        idx = min(n_buckets - 1, max(0, int((price - price_low) / width)))
+        bucket_volume[idx] += vol
+    avg_cost = sum(p * v for p, v in clean) / total_volume
+    profit_volume = 0.0
+    for idx in range(n_buckets):
+        if edges[idx + 1] <= current_price:
+            profit_volume += bucket_volume[idx]
+        elif edges[idx] < current_price:
+            profit_volume += bucket_volume[idx] * (current_price - edges[idx]) / width
+    profit_ratio = profit_volume / total_volume
+
+    def narrowest_window(target_share: float) -> tuple:
+        target = total_volume * target_share
+        prefix = [0.0]
+        for v in bucket_volume:
+            prefix.append(prefix[-1] + v)
+        best = None
+        left = 0
+        for right in range(n_buckets):
+            while prefix[right + 1] - prefix[left] >= target and left <= right:
+                span_buckets = right - left + 1
+                if best is None or span_buckets < best[0]:
+                    best = (span_buckets, left, right)
+                left += 1
+        if best is None:
+            return price_low, price_high, 0.0
+        _, l, r = best
+        win_low, win_high = edges[l], edges[r + 1]
+        mid = (win_low + win_high) / 2.0
+        concentration = (win_high - win_low) / mid if mid > 0 else 0.0
+        return win_low, win_high, concentration
+
+    cost_90_low, cost_90_high, concentration_90 = narrowest_window(0.90)
+    cost_70_low, cost_70_high, concentration_70 = narrowest_window(0.70)
+    chip = ChipDistribution(
+        code=code, date=date_str, source=source,
+        profit_ratio=max(0.0, min(1.0, profit_ratio)), avg_cost=avg_cost,
+        cost_90_low=cost_90_low, cost_90_high=cost_90_high,
+        concentration_90=concentration_90, cost_70_low=cost_70_low,
+        cost_70_high=cost_70_high, concentration_70=concentration_70,
+    )
+    logger.info(
+        f"[VolumeProfile] {code} source={source} date={date_str}: "
+        f"profit_ratio={chip.profit_ratio:.1%}, avg_cost={chip.avg_cost:.2f}, "
+        f"90%_concentration={chip.concentration_90:.2%}, "
+        f"70%_concentration={chip.concentration_70:.2%}"
+    )
+    return chip

@@ -35,6 +35,7 @@ from tenacity import (
 from .base import BaseFetcher, DataFetchError, STANDARD_COLUMNS, _is_hk_market, is_bse_code
 from .realtime_types import ChipDistribution, UnifiedRealtimeQuote, RealtimeSource
 from .us_index_mapping import get_us_index_yf_symbol, get_us_stock_yf_symbol, is_us_stock_code
+from .massive_volume_profile import try_massive_chip
 from .volume_profile import VOLUME_PROFILE_DAYS, compute_volume_profile_chip
 from .yfinance_fundamental_adapter import _safe_float
 from src.services.market_symbol_utils import get_suffix_market, is_suffix_market_symbol
@@ -1149,6 +1150,10 @@ class YfinanceFetcher(BaseFetcher):
         """
         if not self._is_us_stock(stock_code):
             return None
+        # 优先 Massive 5 分钟 bar 版（需 MASSIVE_API_KEY）；不可用回退日线版。
+        chip = try_massive_chip(stock_code)
+        if chip is not None:
+            return chip
         try:
             bars = self.get_daily_data(stock_code, days=VOLUME_PROFILE_DAYS)
         except Exception as e:

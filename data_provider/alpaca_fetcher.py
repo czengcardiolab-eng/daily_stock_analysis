@@ -55,6 +55,7 @@ import requests
 from .base import BaseFetcher, DataFetchError, STANDARD_COLUMNS
 from .realtime_types import ChipDistribution, UnifiedRealtimeQuote, RealtimeSource, safe_float
 from .us_index_mapping import is_us_stock_code
+from .massive_volume_profile import try_massive_chip
 from .volume_profile import VOLUME_PROFILE_DAYS, compute_volume_profile_chip
 
 logger = logging.getLogger(__name__)
@@ -444,6 +445,10 @@ class AlpacaFetcher(BaseFetcher):
         """
         if not self._is_us_stock(stock_code):
             return None
+        # 优先 Massive 5 分钟 bar 版（需 MASSIVE_API_KEY）；不可用回退日线版。
+        chip = try_massive_chip(stock_code)
+        if chip is not None:
+            return chip
         try:
             bars = self.get_daily_data(stock_code, days=VOLUME_PROFILE_DAYS)
         except Exception as e:
