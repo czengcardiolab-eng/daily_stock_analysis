@@ -1360,14 +1360,14 @@ class Config:
     # Generic per-model attempt timeout (LLM_MODEL_ATTEMPT_TIMEOUT_SECONDS);
     # 0 disables. Keeps one hanging model from eating the whole per-stock
     # budget before fallbacks get a chance.
-    llm_model_attempt_timeout_seconds: float = 180.0
+    llm_model_attempt_timeout_seconds: float = 120.0
     # If a stream fails only after this many seconds, skip the same-model
     # non-stream retry and go straight to the next fallback model
     # (LLM_STREAM_SLOW_FAILURE_SKIP_RETRY_SECONDS; 0 disables the skip).
     llm_stream_slow_failure_skip_retry_seconds: float = 45.0
     # Timeout cap for the same-model non-stream retry after a fast stream
     # failure (LLM_NONSTREAM_RETRY_TIMEOUT_SECONDS; 0 disables).
-    llm_nonstream_retry_timeout_seconds: float = 150.0
+    llm_nonstream_retry_timeout_seconds: float = 90.0
     # Prompt input-token budget (LLM_PROMPT_TOKEN_BUDGET). None = auto:
     # tier by the effective primary model — Groq routes keep the 6500
     # free-tier guard (7000 ITPM cap; 2026-12-16 run #39: CRWD 7870 /
@@ -2382,7 +2382,7 @@ class Config:
             ),
             llm_model_attempt_timeout_seconds=parse_env_float(
                 os.getenv("LLM_MODEL_ATTEMPT_TIMEOUT_SECONDS"),
-                default=180.0,
+                default=120.0,
                 field_name="LLM_MODEL_ATTEMPT_TIMEOUT_SECONDS",
                 minimum=0.0,
             ),
@@ -2394,7 +2394,7 @@ class Config:
             ),
             llm_nonstream_retry_timeout_seconds=parse_env_float(
                 os.getenv("LLM_NONSTREAM_RETRY_TIMEOUT_SECONDS"),
-                default=150.0,
+                default=90.0,
                 field_name="LLM_NONSTREAM_RETRY_TIMEOUT_SECONDS",
                 minimum=0.0,
             ),

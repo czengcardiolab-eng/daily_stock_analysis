@@ -4829,7 +4829,7 @@ none may be omitted; write missing when unconfirmed",
                         call_kwargs["timeout"] = _zhipu_timeout
                 else:
                     _attempt_timeout = float(
-                        getattr(config, "llm_model_attempt_timeout_seconds", 180.0) or 0
+                        getattr(config, "llm_model_attempt_timeout_seconds", 120.0) or 0
                     )
                     if _attempt_timeout > 0:
                         call_kwargs["timeout"] = _attempt_timeout
@@ -4986,7 +4986,7 @@ none may be omitted; write missing when unconfirmed",
                     )
                 if _stream_failed and requested_timeout in (None, "") and not is_zhipu_glm:
                     _retry_timeout = float(
-                        getattr(config, "llm_nonstream_retry_timeout_seconds", 150.0)
+                        getattr(config, "llm_nonstream_retry_timeout_seconds", 90.0)
                         or 0
                     )
                     if _retry_timeout > 0:
