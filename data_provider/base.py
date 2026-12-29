@@ -3445,7 +3445,9 @@ class DataFetcherManager:
         if is_suffix_market_symbol(stock_code, "au"):
             return None
 
-        from .realtime_types import get_chip_circuit_breaker
+        from .realtime_types import (
+            get_chip_circuit_breaker, fetch_chip_with_reason, chip_error_code,
+        )
         from src.config import get_config
 
         config = get_config()
@@ -3488,7 +3490,10 @@ class DataFetcherManager:
                     provider=fetcher_name,
                     operation="get_chip_distribution",
                 )
-                chip = self._call_fetcher_method(fetcher, 'get_chip_distribution', stock_code)
+                chip, chip_reason = fetch_chip_with_reason(
+                    lambda code: self._call_fetcher_method(fetcher, 'get_chip_distribution', code),
+                    stock_code,
+                )
                 latency_ms = int((time.time() - attempt_start) * 1000)
                 if _is_meaningful_chip_distribution(chip):
                     record_provider_run(
@@ -3510,15 +3515,14 @@ class DataFetcherManager:
                         success=False,
                         latency_ms=latency_ms,
                         error_type="empty",
-                        error_message="empty or incomplete chip distribution",
+                        error_message=f"empty or incomplete chip distribution (reason={chip_reason})",
                         fallback_to=fallback_to,
                         record_count=0,
                     )
-                    if chip is not None:
-                        logger.warning(
-                            "[chip distribution] %s returned incomplete or placeholder fields, trying next source",
-                            fetcher_name,
-                        )
+                    logger.info(
+                        "[chip distribution] %s unavailable for %s (reason=%s), trying next source",
+                        fetcher_name, stock_code, chip_reason,
+                    )
                     # 空结果或占位结果：释放 HALF_OPEN 探测名额，避免卡死
                     circuit_breaker.record_inconclusive(source_key)
             except Exception as e:
@@ -3536,7 +3540,10 @@ class DataFetcherManager:
                     error_message=error_reason,
                     fallback_to=fallback_to,
                 )
-                logger.warning(f"[chip distribution] {fetcher_name} failed to fetch {stock_code}: {e}")
+                logger.warning(
+                    "[chip distribution] %s failed to fetch %s (reason=%s): %s",
+                    fetcher_name, stock_code, chip_error_code(e), e,
+                )
                 circuit_breaker.record_failure(source_key, str(e))
                 continue
 

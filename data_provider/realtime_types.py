@@ -16,12 +16,45 @@
 
 import logging
 import time
+from contextvars import ContextVar
+from http.client import RemoteDisconnected
 from threading import RLock
 from dataclasses import dataclass, field
 from typing import Optional, Dict, Any, Union
 from enum import Enum
 
 logger = logging.getLogger(__name__)
+
+
+# Direct callers still receive None. A manager call captures only a bounded reason code.
+_chip_reason = ContextVar("chip_reason", default=None)
+
+
+def chip_unavailable(reason: str) -> None:
+    if _chip_reason.get() is not None:
+        _chip_reason.set(reason)
+
+
+def chip_error_code(error: Exception) -> str:
+    """Classify transport failures without including provider payloads or credentials."""
+    from requests.exceptions import ConnectionError as RequestsConnectionError, Timeout
+
+    seen = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        if isinstance(error, (RemoteDisconnected, ConnectionError, RequestsConnectionError, TimeoutError, Timeout)):
+            return "ConnectionFailure"
+        error = error.__cause__ or error.__context__
+    return "ProviderError"
+
+
+def fetch_chip_with_reason(fetch_chip, stock_code: str):
+    token = _chip_reason.set("empty")
+    try:
+        result = fetch_chip(stock_code)
+        return result, _chip_reason.get()
+    finally:
+        _chip_reason.reset(token)
 
 
 # ============================================

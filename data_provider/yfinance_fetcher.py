@@ -1148,22 +1148,32 @@ class YfinanceFetcher(BaseFetcher):
         仅对美股代码生效；A 股 / 港股仍由 akshare / tushare / 妙想的
         CYQ 实现提供，避免本近似值遮挡真实筹码数据。
         """
+        from .realtime_types import chip_unavailable, chip_error_code
+
         if not self._is_us_stock(stock_code):
+            chip_unavailable("Unsupported")
             return None
         # 优先 Massive 5 分钟 bar 版（需 MASSIVE_API_KEY）；不可用回退日线版。
         chip = try_massive_chip(stock_code)
         if chip is not None:
             return chip
+        logger.info(
+            "[Yfinance] %s Massive 5m chip unavailable, falling back to daily volume profile",
+            stock_code,
+        )
         try:
             bars = self.get_daily_data(stock_code, days=VOLUME_PROFILE_DAYS)
         except Exception as e:
+            chip_unavailable(chip_error_code(e))
             logger.debug(f"[Yfinance] Volume profile bars failed for {stock_code}: {e}")
             return None
         if bars is None or bars.empty:
+            chip_unavailable("empty")
             return None
         try:
             return compute_volume_profile_chip(stock_code, bars)
         except Exception as e:
+            chip_unavailable(chip_error_code(e))
             logger.debug(f"[Yfinance] Volume profile failed for {stock_code}: {e}")
             return None
 
